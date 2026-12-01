@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -290,4 +291,42 @@ func TestTurnRetryDelayProvesBackoff(t *testing.T) {
 
 func lastMessage(msgs []llm.Message) llm.Message {
 	return msgs[len(msgs)-1]
+}
+
+// TestStateNoteRidesAfterHistory proves volatile state supplied through
+// StateNote (the orchestrator's task ledger) reaches each request in the
+// trailing message while the system prompt stays byte-stable.
+func TestStateNoteRidesAfterHistory(t *testing.T) {
+	t.Setenv("WOMBAT_HOME", t.TempDir())
+	dir := t.TempDir()
+	sess, err := session.Create(dir, "script", "script-model", "state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := &scriptProvider{steps: []scriptStep{
+		{result: &llm.Result{ToolCalls: []llm.ToolCall{toolCall("t1", "glob", `{"pattern":"*"}`)}}},
+		{result: &llm.Result{Content: "done"}},
+	}}
+	step := 0
+	a := &Agent{
+		Provider:  prov,
+		Model:     "script-model",
+		Tools:     tools.Registry(),
+		Env:       &tools.Env{Dir: dir, Permit: func(string, string) tools.Decision { return tools.Decision{Allow: true} }},
+		Sess:      sess,
+		MaxSteps:  4,
+		StateNote: func() string { step++; return fmt.Sprintf("ledger revision %d", step) },
+	}
+	if err := a.Run(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if len(prov.reqs) != 2 || prov.reqs[0].System != prov.reqs[1].System {
+		t.Fatal("system prompt must not change with the state note")
+	}
+	for i, req := range prov.reqs {
+		last := lastMessage(req.Messages)
+		if !strings.Contains(last.Content, fmt.Sprintf("ledger revision %d", i+1)) || strings.Contains(req.System, "ledger revision") {
+			t.Fatalf("step %d: state note not in the trailing message: %+v", i+1, last)
+		}
+	}
 }

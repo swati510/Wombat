@@ -45,10 +45,16 @@ type Agent struct {
 	// provider default in place.
 	MaxTokens   int
 	SystemExtra func() string
-	RunStart    func()
-	RunEnd      func()
-	Hooks       Hooks
-	Trace       *trace.Logger
+	// StateNote returns volatile per-step state (such as a task ledger). It is
+	// sent after the conversation on each request and never stored, so it can
+	// change every step without invalidating the cached system prompt and
+	// history. SystemExtra must stay stable within a session for the same
+	// reason.
+	StateNote func() string
+	RunStart  func()
+	RunEnd    func()
+	Hooks     Hooks
+	Trace     *trace.Logger
 
 	ModeNote     string
 	TmpNote      string
@@ -598,11 +604,19 @@ func (a *Agent) request(system string, tools []llm.Tool) llm.Request {
 // user message after tool results, so every provider takes this shape.
 func (a *Agent) requestMessagesWithState() []llm.Message {
 	msgs := a.requestMessages()
-	if a.Env == nil {
-		return msgs
+	var notes []string
+	if a.Env != nil {
+		if note := strings.TrimSpace(a.Env.TodoNote()); note != "" {
+			notes = append(notes, note)
+		}
 	}
-	if note := strings.TrimSpace(a.Env.TodoNote()); note != "" {
-		msgs = append(msgs, llm.Message{Role: "user", Content: "[Task state]\n" + note})
+	if a.StateNote != nil {
+		if note := strings.TrimSpace(a.StateNote()); note != "" {
+			notes = append(notes, note)
+		}
+	}
+	if len(notes) > 0 {
+		msgs = append(msgs, llm.Message{Role: "user", Content: "[Task state]\n" + strings.Join(notes, "\n\n")})
 	}
 	return msgs
 }

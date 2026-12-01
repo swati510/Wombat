@@ -341,6 +341,19 @@ func Attach(ag *agent.Agent, cfg Config) (*Orchestrator, error) {
 		parts = append(parts, o.systemPrompt())
 		return strings.Join(parts, "\n\n")
 	}
+	prevState := ag.StateNote
+	ag.StateNote = func() string {
+		var parts []string
+		if prevState != nil {
+			if s := strings.TrimSpace(prevState()); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if s := o.stateNote(); s != "" {
+			parts = append(parts, s)
+		}
+		return strings.Join(parts, "\n\n")
+	}
 	prevRunStart := ag.RunStart
 	ag.RunStart = func() {
 		if prevRunStart != nil {
@@ -418,10 +431,44 @@ func (o *Orchestrator) todoItemsLocked() []todo.Item {
 	return items
 }
 
+// stateNote is the part of the orchestration context that changes as work
+// progresses: the ledger, the fleet hint and ledger warnings. It travels in
+// the per-step state note, not the system prompt, so updating the plan does
+// not invalidate the cached prompt and conversation.
+func (o *Orchestrator) stateNote() string {
+	o.mu.Lock()
+	empty := o.ledger == nil || (o.ledger.Goal == "" && len(o.ledger.Steps) == 0 && len(o.ledger.Facts) == 0)
+	view := ""
+	if !empty {
+		view = o.ledger.PromptView()
+	}
+	warning := o.loadWarning
+	o.mu.Unlock()
+
+	var b strings.Builder
+	if view != "" {
+		b.WriteString("Task ledger:\n")
+		b.WriteString(view)
+		b.WriteString("\n")
+	}
+	if o.cfg.ParallelAgents {
+		if n := o.independentSteps(); n >= 2 {
+			fmt.Fprintf(&b, "\nYour plan has %d independent steps. Dispatch them as one fleet with delegate_many "+
+				"(one worker per step) instead of doing them one at a time.\n", n)
+		}
+	}
+	if warning != "" {
+		b.WriteString("\nLedger warning: ")
+		b.WriteString(oneLine(warning, 500))
+		b.WriteString("\n")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// systemPrompt is the fixed orchestration guidance. It must not depend on
+// anything that changes during a session; see stateNote.
 func (o *Orchestrator) systemPrompt() string {
 	o.mu.Lock()
-	view := o.ledger.PromptView()
-	warning := o.loadWarning
 	maxDelegations := o.cfg.MaxDelegations
 	writerWarn := o.writerWarn
 	o.mu.Unlock()
@@ -429,16 +476,7 @@ func (o *Orchestrator) systemPrompt() string {
 	var b strings.Builder
 	b.WriteString("## Orchestration\n")
 	b.WriteString("You are the lead agent: you own the plan, the edits, the commands, and the final answer. ")
-	b.WriteString("For work with three or more steps, call update_plan first and keep the ledger current.\n\n")
-	b.WriteString("### Task ledger\n")
-	b.WriteString(view)
-	b.WriteString("\n\n")
-	if o.cfg.ParallelAgents {
-		if n := o.independentSteps(); n >= 2 {
-			fmt.Fprintf(&b, "Your plan has %d independent steps. Dispatch them as one fleet with delegate_many "+
-				"(one worker per step) instead of doing them one at a time.\n\n", n)
-		}
-	}
+	b.WriteString("For work with three or more steps, call update_plan first and keep the ledger current; it is shown in the task state.\n\n")
 	b.WriteString("### Running the plan\n")
 	if o.worktrees != nil {
 		b.WriteString("After update_plan, call run_plan: ready steps run in parallel, a slow step does not stall other ready work, and timed-out steps retry once. Writers are isolated, reviewed, and merged only when checks pass. Do not add a review step or mark a failed write completed by hand.\n\n")
@@ -491,11 +529,6 @@ func (o *Orchestrator) systemPrompt() string {
 	b.WriteString("- Complete a step only when the deliverable exists and its checks pass.\n")
 	b.WriteString("- Record durable facts (paths, constraints, decisions, test results).\n")
 	b.WriteString("- If a worker fails, revise the plan instead of retrying blindly.\n")
-	if warning != "" {
-		b.WriteString("\nLedger warning: ")
-		b.WriteString(oneLine(warning, 500))
-		b.WriteString("\n")
-	}
 	return strings.TrimSpace(b.String())
 }
 
