@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,5 +207,53 @@ func TestWriteMissingPathExplainsTruncation(t *testing.T) {
 	err := runErr(t, &Write{}, testEnv(t.TempDir()), `{"content":"body without a path`)
 	if !strings.Contains(err.Error(), "incomplete") || !strings.Contains(err.Error(), "8 KB") {
 		t.Fatalf("missing-path error = %v", err)
+	}
+}
+
+func TestReadStopsAtLineBoundaryWithContinueHint(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	for i := 0; i < 1500; i++ {
+		b.WriteString(strings.Repeat("x", 99) + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := run(t, &Read{}, testEnv(dir), `{"path":"big.txt"}`)
+	if len(out) > readMaxBytes+512 {
+		t.Fatalf("read returned %d bytes", len(out))
+	}
+	if !strings.Contains(out, "continue with offset=") || strings.Contains(out, "omitted") {
+		t.Fatalf("want a clean cut with a continue hint, got tail %q", out[len(out)-120:])
+	}
+}
+
+func TestReadShortensHugeLines(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "min.js"), []byte(strings.Repeat("a", 50000)), 0o644)
+	out := run(t, &Read{}, testEnv(dir), `{"path":"min.js"}`)
+	if len(out) > 3000 || !strings.Contains(out, "line shortened") {
+		t.Fatalf("huge line not shortened: %d bytes", len(out))
+	}
+}
+
+func TestCommandOutputShortened(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 5000; i++ {
+		fmt.Fprintf(&b, "log line %d with some detail\n", i)
+	}
+	b.WriteString("FAIL: the one line that matters\n")
+	out := shortenCommandOutput(b.String())
+	if len(out) > bashOutputMaxBytes+300 {
+		t.Fatalf("output %d bytes", len(out))
+	}
+	if !strings.Contains(out, "FAIL: the one line that matters") || !strings.Contains(out, "log line 0 ") {
+		t.Fatal("head and tail must survive")
+	}
+	if !strings.Contains(out, "re-run with grep") {
+		t.Fatal("missing hint")
+	}
+	if shortenCommandOutput("ok\n") != "ok\n" {
+		t.Fatal("short output must be unchanged")
 	}
 }

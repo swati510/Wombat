@@ -89,7 +89,26 @@ func (t *Bash) Run(ctx context.Context, raw json.RawMessage, env *Env) (string, 
 	if out == "" {
 		out = "(no output)"
 	}
-	return RedactSecrets(Truncate(out, 800, 0.3, 400*1024)), nil
+	return RedactSecrets(shortenCommandOutput(out)), nil
+}
+
+// Command output is kept to the first and last parts. Every later step
+// re-sends it, so a long build or test log costs on each step that follows;
+// the model can re-run with a filter when it needs the middle.
+const (
+	bashOutputMaxLines = 400
+	bashOutputMaxBytes = 30 * 1024
+)
+
+func shortenCommandOutput(out string) string {
+	short := Truncate(out, bashOutputMaxLines, 0.3, bashOutputMaxBytes)
+	if len(short) == len(out) {
+		return out
+	}
+	if len(short) > bashOutputMaxBytes {
+		short = Truncate(short, 0, 0, bashOutputMaxBytes)
+	}
+	return short + "\n[output shortened: re-run with grep, head or tail, or redirect to a file and read the part you need]"
 }
 
 // looksLikePermissionDenied reports whether a command failed because the
