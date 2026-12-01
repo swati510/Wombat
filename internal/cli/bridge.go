@@ -1135,6 +1135,10 @@ func applyProviderForm(cfg *config.Config, name, baseURL, apiKey string) {
 
 func (b *bridge) openProviderForm(name string) {
 	pc := b.cfg.Providers[name]
+	if copilotProvider(name, pc) && !providerConfigured(b.cfg, name, pc) {
+		b.startCopilotLogin(name, pc)
+		return
+	}
 	base := ""
 	if pc != nil {
 		base = pc.BaseURL
@@ -1157,6 +1161,44 @@ func (b *bridge) openProviderForm(name string) {
 		},
 		"meta": map[string]string{"provider": name},
 	})
+}
+
+func copilotProvider(name string, pc *config.Provider) bool {
+	if pc != nil {
+		return pc.Kind == "copilot"
+	}
+	preset, ok := config.PresetByName(name)
+	return ok && preset.Kind == "copilot"
+}
+
+// startCopilotLogin runs GitHub's device sign-in in the background: the code
+// appears as a note, and once approved the token is saved and the provider
+// selected.
+func (b *bridge) startCopilotLogin(name string, pc *config.Provider) {
+	host := ""
+	if pc != nil {
+		host = pc.Host
+	}
+	go func() {
+		token, err := copilotDeviceLogin(context.Background(), host, func(dc *llm.DeviceCode) {
+			b.note(fmt.Sprintf("sign in to GitHub Copilot: open %s and enter the code %s", dc.VerificationURI, dc.UserCode), false)
+		})
+		if err != nil {
+			b.note("GitHub Copilot sign-in failed: "+err.Error(), true)
+			return
+		}
+		b.cmdMu.Lock()
+		defer b.cmdMu.Unlock()
+		if err := saveCopilotLogin(b.cfg, name, host, token); err != nil {
+			b.note("could not save the GitHub token: "+err.Error(), true)
+			return
+		}
+		b.closeAgent()
+		b.selectProvider(name)
+		b.note("signed in to GitHub Copilot", false)
+		b.emitState()
+		b.listModels()
+	}()
 }
 
 func (b *bridge) listSessions() {

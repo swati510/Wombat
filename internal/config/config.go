@@ -15,6 +15,9 @@ type Provider struct {
 	APIKey  string   `json:"api_key,omitempty"`
 	Models  []string `json:"models,omitempty"`
 	NumCtx  int      `json:"num_ctx,omitempty"`
+	// Host is the GitHub host a copilot provider signs in to: github.com by
+	// default, or a GHE.com tenant such as acme.ghe.com.
+	Host string `json:"host,omitempty"`
 }
 
 const (
@@ -97,6 +100,7 @@ var Presets = []Preset{
 	{Name: "gemini", Kind: "google", Base: "https://generativelanguage.googleapis.com", KeyEnv: "GEMINI_API_KEY"},
 	{Name: "opencode", Kind: "opencode", Base: "https://opencode.ai/inference", KeyEnv: "OPENCODE_API_KEY"},
 	{Name: "opencode-go", Kind: "opencode", Base: "https://opencode.ai/inference/go", KeyEnv: "OPENCODE_API_KEY"},
+	{Name: "copilot", Kind: "copilot", Base: "https://api.githubcopilot.com", KeyEnv: "COPILOT_GITHUB_TOKEN"},
 	{Name: "ollama", Kind: "ollama", Base: "http://127.0.0.1:11434", Local: true},
 	{Name: "lmstudio", Kind: "openai", Base: "http://127.0.0.1:1234/v1", Local: true},
 	{Name: "llamacpp", Kind: "openai", Base: "http://127.0.0.1:9931/v1", Local: true},
@@ -340,6 +344,8 @@ func (c *Config) APIKey(name string, p *Provider) string {
 			return key
 		}
 		return os.Getenv("GOOGLE_API_KEY")
+	case "copilot":
+		return GitHubToken(p.Host)
 	default:
 		return ""
 	}

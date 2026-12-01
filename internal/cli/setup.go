@@ -97,6 +97,9 @@ func selectSetupKey(cfg *config.Config, name string, preset config.Preset, in *b
 		fmt.Print("api key: ")
 		return readLine(in)
 	}
+	if preset.Kind == "copilot" {
+		return selectCopilotKey(name, in)
+	}
 	fmt.Print("api key (enter to skip, can set later via env): ")
 	return readLine(in)
 }

@@ -479,6 +479,33 @@ environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
 and so on); setup offers to save a discovered environment key so it survives a
 new terminal or a different working directory.
 
+### GitHub Copilot
+
+Anyone with a GitHub Copilot plan (Free, Pro, Pro+, Business or Enterprise)
+can use it as the model provider:
+
+```sh
+wombat login copilot          # opens GitHub's device sign-in, saves the token
+wombat models copilot         # models your plan offers
+wombat run -p copilot -m claude-sonnet-5.5 "explain this repo"
+```
+
+`wombat setup` and `/provider` in the chat run the same sign-in. If you are
+already signed in elsewhere, Wombat picks that up instead, in this order:
+`$COPILOT_GITHUB_TOKEN`, a Copilot editor plugin's sign-in (VS Code,
+JetBrains, Vim/Neovim), `$GH_TOKEN`, `$GITHUB_TOKEN`, then the GitHub CLI
+(`gh auth token`).
+
+Tokens from the Copilot sign-in are exchanged for short-lived Copilot tokens
+and refreshed automatically. The API host comes from your account, so
+Business and Enterprise seats reach their own endpoint without
+configuration. Each model is sent to the protocol Copilot lists for it:
+Anthropic messages for Claude, the Responses API for GPT and Grok, and chat
+completions for the rest.
+
+For a GHE.com tenant, sign in with `wombat login copilot --host acme.ghe.com`.
+`providers.copilot.base_url` pins a specific API host if you need one.
+
 ## Troubleshooting
 
 **`wombat: command not found`**
