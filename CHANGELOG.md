@@ -29,9 +29,8 @@ All notable changes to Wombat are recorded here. The format follows
   orchestrator results are compact JSON without a repeated ledger.
 - **Faster search.** grep and glob use ripgrep when it is installed and
   honour `.gitignore`; the built-in fallback scans in parallel.
-- **Faster startup and switching.** A cached model catalogue is used at once
-  and refreshed in the background; MCP servers connect in the background
-  and stay connected across model, provider and mode switches.
+- **Faster startup.** A cached model catalogue is used at once and refreshed
+  in the background instead of being downloaded before the first prompt.
 - **Cheaper undo checkpoints.** Unchanged files are not snapshotted again,
   and git maintenance runs every 25 snapshots instead of every time.
 
