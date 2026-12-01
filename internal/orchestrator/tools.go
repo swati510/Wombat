@@ -244,8 +244,10 @@ func (o *Orchestrator) delegateAgentDescription() string {
 	return desc
 }
 
+// jsonMarshalIndent encodes a tool result. Results stay in the conversation
+// and are re-sent every step, so they are compact rather than indented.
 func jsonMarshalIndent(v any) (string, error) {
-	raw, err := json.MarshalIndent(v, "", "  ")
+	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
@@ -258,7 +260,7 @@ type delegateResult struct {
 	Usage         ReportUsage   `json:"usage"`
 	WorkerSession string        `json:"worker_session,omitempty"`
 	Worktree      string        `json:"worktree,omitempty"`
-	Ledger        LedgerView    `json:"ledger"`
+	Ledger        LedgerView    `json:"-"` // shown in the task state note; repeating it in every result only adds tokens
 	Merged        bool          `json:"merged,omitempty"`
 	Warning       string        `json:"warning,omitempty"`
 }
@@ -266,7 +268,7 @@ type delegateResult struct {
 type fleetResult struct {
 	Tasks   []delegateOutcome `json:"tasks"`
 	Usage   ReportUsage       `json:"usage"`
-	Ledger  LedgerView        `json:"ledger"`
+	Ledger  LedgerView        `json:"-"` // shown in the task state note; repeating it in every result only adds tokens
 	Warning string            `json:"warning,omitempty"`
 }
 

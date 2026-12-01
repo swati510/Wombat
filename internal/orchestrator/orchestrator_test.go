@@ -528,7 +528,7 @@ func TestWriterMergesCheckGatedPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) {
+	if !strings.Contains(out, `"merged":true`) {
 		t.Fatalf("output = %s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "b.txt"))

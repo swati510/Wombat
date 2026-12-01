@@ -96,7 +96,7 @@ type writerOutcome struct {
 type writeBatchResult struct {
 	Tasks   []writerOutcome `json:"tasks"`
 	Usage   ReportUsage     `json:"usage"`
-	Ledger  LedgerView      `json:"ledger"`
+	Ledger  LedgerView      `json:"-"` // shown in the task state note; repeating it in every result only adds tokens
 	Warning string          `json:"warning,omitempty"`
 }
 

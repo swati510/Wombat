@@ -200,7 +200,7 @@ func TestWriterReviewApprovesAndMerges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) || !strings.Contains(out, `"verdict": "approved"`) {
+	if !strings.Contains(out, `"merged":true`) || !strings.Contains(out, `"verdict":"approved"`) {
 		t.Fatalf("out = %s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "b.txt"))
@@ -226,7 +226,7 @@ func TestWriterReviewRequestsChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": false`) || !strings.Contains(out, "changes_requested") {
+	if !strings.Contains(out, `"merged":false`) || !strings.Contains(out, "changes_requested") {
 		t.Fatalf("out = %s", out)
 	}
 	if _, err := os.Stat(filepath.Join(repo, "b.txt")); err == nil {
@@ -253,7 +253,7 @@ func TestWriterChecksRunOnceWithWorktreePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) {
+	if !strings.Contains(out, `"merged":true`) {
 		t.Fatalf("out = %s", out)
 	}
 	data, err := os.ReadFile(countFile)
@@ -294,7 +294,7 @@ func TestWriterReviewAutoSkipsDocsOnlyPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) {
+	if !strings.Contains(out, `"merged":true`) {
 		t.Fatalf("out = %s", out)
 	}
 	if got := prov.calls("reviewer"); got != 0 {
@@ -622,7 +622,7 @@ func TestDelegateWriteMergesTwoWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(out, `"merged": true`) != 2 {
+	if strings.Count(out, `"merged":true`) != 2 {
 		t.Fatalf("expected two merges:\n%s", out)
 	}
 	for _, name := range []string{"a.txt", "b.txt"} {
@@ -875,7 +875,7 @@ func TestDelegateWriteRecordsFailedCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"status": "failed"`) {
+	if !strings.Contains(out, `"status":"failed"`) {
 		t.Fatalf("out = %s", out)
 	}
 	step := o.ledger.Find("w")
@@ -1035,7 +1035,7 @@ func TestRunPlanMergesNewFileWithRelativeCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) {
+	if !strings.Contains(out, `"merged":true`) {
 		t.Fatalf("out = %s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "b.txt"))
@@ -1075,7 +1075,7 @@ func TestFullAccessWorkerCanWriteAndMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"status": "completed"`) {
+	if !strings.Contains(out, `"status":"completed"`) {
 		t.Fatalf("out = %s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "worker-note.txt"))
@@ -1099,7 +1099,7 @@ func TestFullAccessWorkerWithoutChangesCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"status": "completed"`) {
+	if !strings.Contains(out, `"status":"completed"`) {
 		t.Fatalf("out = %s", out)
 	}
 	if step := o.ledger.Find("s"); step == nil || step.Status != StepCompleted {
@@ -1402,7 +1402,7 @@ func TestResumeWriterMergesAfterAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(resumed, `"merged": true`) {
+	if !strings.Contains(resumed, `"merged":true`) {
 		t.Fatalf("resumed = %s", resumed)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "b.txt"))
