@@ -13,7 +13,7 @@
     "grep -qE '^multipart_memory_bytes *= *33554432 *$' RESEARCH.md",
     "grep -qE '^fcgi_max_record_bytes *= *65535 *$' RESEARCH.md",
     "grep -qE '^rpc_default_path *= *`?/_goRPC_`? *$' RESEARCH.md",
-    "grep -qE '^chunk_line_max_bytes *= *4096 *$' RESEARCH.md"
+    "grep -qE '^chunk_line_max_bytes *= *4095 *$' RESEARCH.md"
   ],
   "tags": [
     "go",
