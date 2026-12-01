@@ -97,6 +97,7 @@ var Presets = []Preset{
 	{Name: "gemini", Kind: "google", Base: "https://generativelanguage.googleapis.com", KeyEnv: "GEMINI_API_KEY"},
 	{Name: "opencode", Kind: "opencode", Base: "https://opencode.ai/inference", KeyEnv: "OPENCODE_API_KEY"},
 	{Name: "opencode-go", Kind: "opencode", Base: "https://opencode.ai/inference/go", KeyEnv: "OPENCODE_API_KEY"},
+	{Name: "copilot", Kind: "copilot", Base: "https://api.githubcopilot.com", KeyEnv: "COPILOT_GITHUB_TOKEN"},
 	{Name: "ollama", Kind: "ollama", Base: "http://127.0.0.1:11434", Local: true},
 	{Name: "lmstudio", Kind: "openai", Base: "http://127.0.0.1:1234/v1", Local: true},
 	{Name: "llamacpp", Kind: "openai", Base: "http://127.0.0.1:9931/v1", Local: true},
@@ -340,6 +341,8 @@ func (c *Config) APIKey(name string, p *Provider) string {
 			return key
 		}
 		return os.Getenv("GOOGLE_API_KEY")
+	case "copilot":
+		return GitHubToken()
 	default:
 		return ""
 	}

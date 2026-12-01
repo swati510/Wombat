@@ -97,6 +97,12 @@ func selectSetupKey(cfg *config.Config, name string, preset config.Preset, in *b
 		fmt.Print("api key: ")
 		return readLine(in)
 	}
+	if preset.Kind == "copilot" && config.GitHubToken() != "" {
+		// Read from gh on each start rather than saved, so `gh auth login`
+		// or a token refresh is picked up without rerunning setup.
+		fmt.Println(dim("using your GitHub CLI login (gh auth token) — nothing saved"))
+		return ""
+	}
 	fmt.Print("api key (enter to skip, can set later via env): ")
 	return readLine(in)
 }

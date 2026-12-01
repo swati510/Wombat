@@ -29,6 +29,13 @@ All notable changes to Wombat are recorded here. The format follows
 
 ### Added
 
+- **GitHub Copilot provider.** A new `copilot` provider kind uses a Copilot
+  subscription through `api.githubcopilot.com`, authenticated with a GitHub
+  token from `$COPILOT_GITHUB_TOKEN`, `$GH_TOKEN`, `$GITHUB_TOKEN` or
+  `gh auth token`. Models route by the endpoints `/models` lists for them
+  (Anthropic messages, Responses API, or chat completions), and
+  `X-Initiator` marks tool-result turns as agent-initiated.
+
 - **Mid-run steering.** Typing while a run is active now queues the message
   for the agent (`enter`) instead of being ignored; it joins between steps,
   after the current tool batch has committed, so tool pairing never breaks.

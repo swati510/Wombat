@@ -51,9 +51,11 @@ func (i Info) HasModality(kind string) bool {
 }
 
 // providerAliases maps Wombat provider names onto the catalogue's provider
-// keys. Gemini's direct API is catalogued under "google".
+// keys. Gemini's direct API is catalogued under "google" and GitHub Copilot
+// under "github-copilot".
 var providerAliases = map[string]string{
-	"gemini": "google",
+	"gemini":  "google",
+	"copilot": "github-copilot",
 }
 
 var (

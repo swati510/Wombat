@@ -90,6 +90,8 @@ func New(name string, pc *config.Provider, apiKey string) (Provider, error) {
 		p = newGoogle(name, pc.BaseURL, apiKey)
 	case "opencode":
 		p = newOpenCode(name, pc.BaseURL, apiKey)
+	case "copilot":
+		p = newCopilot(name, pc.BaseURL, apiKey)
 	default:
 		return nil, fmt.Errorf("provider %q: unknown kind %q", name, pc.Kind)
 	}
