@@ -50,11 +50,12 @@ type Agent struct {
 	// change every step without invalidating the cached system prompt and
 	// history. SystemExtra must stay stable within a session for the same
 	// reason.
-	StateNote func() string
-	RunStart  func()
-	RunEnd    func()
-	Hooks     Hooks
-	Trace     *trace.Logger
+	StateNote   func() string
+	placedNotes []placedNote
+	RunStart    func()
+	RunEnd      func()
+	Hooks       Hooks
+	Trace       *trace.Logger
 
 	ModeNote     string
 	TmpNote      string
@@ -599,12 +600,60 @@ func (a *Agent) request(system string, tools []llm.Tool) llm.Request {
 	}
 }
 
-// requestMessagesWithState appends the per-step state note after the
-// history. It is marked as a state note so a provider can place it where it
-// costs the least cache (the Responses API attaches it to the latest tool
-// result).
+// placedNote is a task-state note pinned to the point in the conversation
+// where it was first sent.
+type placedNote struct {
+	at     int    // number of history messages before the note
+	anchor string // fingerprint of the message just before it
+	text   string
+}
+
+func noteAnchor(m llm.Message) string {
+	return fmt.Sprintf("%s|%s|%d|%d", m.Role, m.ToolCallID, len(m.Content), len(m.ToolCalls))
+}
+
+// requestMessagesWithState adds the task-state note to the history. A note is
+// added only when the state changes, and every note stays where it was first
+// sent, so each request repeats the previous one and only adds to the end.
+// Prompt caches match on that unchanged beginning; a note that moved or
+// disappeared every step would make each request miss the cache. Notes are
+// never stored in the session, and are dropped when the history is rewritten
+// (compaction or rewind).
 func (a *Agent) requestMessagesWithState() []llm.Message {
 	msgs := a.requestMessages()
+	kept := a.placedNotes[:0]
+	for _, n := range a.placedNotes {
+		if n.at > len(msgs) || n.at == 0 || noteAnchor(msgs[n.at-1]) != n.anchor {
+			break
+		}
+		kept = append(kept, n)
+	}
+	a.placedNotes = kept
+
+	if note := a.currentStateNote(); note != "" && len(msgs) > 0 {
+		last := ""
+		if len(a.placedNotes) > 0 {
+			last = a.placedNotes[len(a.placedNotes)-1].text
+		}
+		if note != last {
+			a.placedNotes = append(a.placedNotes, placedNote{at: len(msgs), anchor: noteAnchor(msgs[len(msgs)-1]), text: note})
+		}
+	}
+	if len(a.placedNotes) == 0 {
+		return msgs
+	}
+	out := make([]llm.Message, 0, len(msgs)+len(a.placedNotes))
+	prev := 0
+	for _, n := range a.placedNotes {
+		out = append(out, msgs[prev:n.at]...)
+		out = append(out, llm.Message{Role: "user", Content: n.text, StateNote: true})
+		prev = n.at
+	}
+	return append(out, msgs[prev:]...)
+}
+
+// currentStateNote joins the todo list and any extra state into one note.
+func (a *Agent) currentStateNote() string {
 	var notes []string
 	if a.Env != nil {
 		if note := strings.TrimSpace(a.Env.TodoNote()); note != "" {
@@ -616,10 +665,10 @@ func (a *Agent) requestMessagesWithState() []llm.Message {
 			notes = append(notes, note)
 		}
 	}
-	if len(notes) > 0 {
-		msgs = append(msgs, llm.Message{Role: "user", Content: "[Task state]\n" + strings.Join(notes, "\n\n"), StateNote: true})
+	if len(notes) == 0 {
+		return ""
 	}
-	return msgs
+	return "[Task state]\n" + strings.Join(notes, "\n\n")
 }
 
 // Steer queues a user message for the running loop. The message is

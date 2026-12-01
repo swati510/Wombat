@@ -330,3 +330,70 @@ func TestStateNoteRidesAfterHistory(t *testing.T) {
 		}
 	}
 }
+
+// Each request must begin with the previous request unchanged, so prompt
+// caches that match on the start of the request keep hitting. A note is added
+// only when the state changes and earlier notes stay where they were sent.
+func TestStateNotesKeepRequestsAppendOnly(t *testing.T) {
+	t.Setenv("WOMBAT_HOME", t.TempDir())
+	dir := t.TempDir()
+	sess, err := session.Create(dir, "script", "script-model", "state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := &scriptProvider{steps: []scriptStep{
+		{result: &llm.Result{ToolCalls: []llm.ToolCall{toolCall("t1", "glob", `{"pattern":"*"}`)}}},
+		{result: &llm.Result{ToolCalls: []llm.ToolCall{toolCall("t2", "glob", `{"pattern":"*"}`)}}},
+		{result: &llm.Result{ToolCalls: []llm.ToolCall{toolCall("t3", "glob", `{"pattern":"*"}`)}}},
+		{result: &llm.Result{Content: "done"}},
+	}}
+	states := []string{"plan A", "plan A", "plan B", "plan B"}
+	step := 0
+	a := &Agent{
+		Provider:  prov,
+		Model:     "script-model",
+		Tools:     tools.Registry(),
+		Env:       &tools.Env{Dir: dir, Permit: func(string, string) tools.Decision { return tools.Decision{Allow: true} }},
+		Sess:      sess,
+		MaxSteps:  6,
+		StateNote: func() string { s := states[step]; step++; return s },
+	}
+	if err := a.Run(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if len(prov.reqs) != 4 {
+		t.Fatalf("requests = %d", len(prov.reqs))
+	}
+	for i := 1; i < len(prov.reqs); i++ {
+		prev, cur := prov.reqs[i-1].Messages, prov.reqs[i].Messages
+		if len(cur) < len(prev) {
+			t.Fatalf("request %d is shorter than the one before", i+1)
+		}
+		for j := range prev {
+			if prev[j].Role != cur[j].Role || prev[j].Content != cur[j].Content || prev[j].ToolCallID != cur[j].ToolCallID {
+				t.Fatalf("request %d changed message %d: %+v -> %+v", i+1, j, prev[j], cur[j])
+			}
+		}
+	}
+	notes := 0
+	for _, m := range prov.reqs[3].Messages {
+		if m.StateNote {
+			notes++
+		}
+	}
+	if notes != 2 {
+		t.Fatalf("state notes = %d, want one per change (2)", notes)
+	}
+	if !strings.Contains(lastStateNote(prov.reqs[3].Messages), "plan B") {
+		t.Fatal("latest note must carry the current state")
+	}
+}
+
+func lastStateNote(msgs []llm.Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].StateNote {
+			return msgs[i].Content
+		}
+	}
+	return ""
+}
