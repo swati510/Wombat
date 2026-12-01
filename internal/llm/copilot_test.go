@@ -32,6 +32,7 @@ type fakeCopilot struct {
 	exchanges  int
 	models     int
 	unauthOnce bool
+	modelsDown bool
 	last       *http.Request
 	paths      []string
 }
@@ -73,6 +74,10 @@ func (f *fakeCopilot) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/models":
 		f.models++
+		if f.modelsDown {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		io.WriteString(w, copilotModelsJSON)
 		return
 	}
@@ -231,6 +236,36 @@ func TestCopilotBaseURLOverride(t *testing.T) {
 	}
 	if newCopilot("c", CopilotBase, "", "k").override != "" {
 		t.Error("the default base must not pin the API host")
+	}
+}
+
+func TestCopilotFailedModelsLookupNotRepeated(t *testing.T) {
+	f := newFakeCopilot(t)
+	f.modelsDown = true
+	p := f.provider("gho_cli", "")
+	for i := 0; i < 3; i++ {
+		if _, err := p.Chat(context.Background(), Request{Model: "claude-sonnet-5.5", Messages: userMsg()}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.models != 1 {
+		t.Errorf("/models tried %d times while down, want 1", f.models)
+	}
+	if got := f.paths[len(f.paths)-1]; got != "/v1/messages" {
+		t.Errorf("fallback route = %s, want /v1/messages", got)
+	}
+	// After the retry window the listing is tried again and used once it is back.
+	f.mu.Lock()
+	f.modelsDown = false
+	f.mu.Unlock()
+	p.mu.Lock()
+	p.modelsTried = time.Now().Add(-copilotModelsRetry)
+	p.mu.Unlock()
+	if _, err := p.Chat(context.Background(), Request{Model: "gemini-3.8-flash", Messages: userMsg()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.models != 2 || !p.loaded {
+		t.Errorf("models=%d loaded=%v after retry window, want 2/true", f.models, p.loaded)
 	}
 }
 

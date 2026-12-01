@@ -35,11 +35,17 @@ type copilot struct {
 	sess      *copilotSession
 	endpoints map[string][]string
 	loaded    bool
+	// modelsTried is when protocolFor last tried the /models listing.
+	modelsTried time.Time
 }
 
 // CopilotBase is the shared Copilot API root, used when the account does not
 // name its own. Setting base_url to anything else pins every request to it.
 const CopilotBase = "https://api.githubcopilot.com"
+
+// copilotModelsRetry is how long routing waits before retrying a failed
+// /models listing.
+var copilotModelsRetry = 5 * time.Minute
 
 func newCopilot(name, base, host, key string) *copilot {
 	override := strings.TrimRight(strings.TrimSpace(base), "/")
@@ -150,11 +156,17 @@ func (c *copilot) fetchModelsOnce(ctx context.Context, force bool) ([]copilotMod
 
 // protocolFor picks the adapter for a model from the endpoints the gateway
 // lists for it, preferring the model's native protocol.
+// When the listing fails, routing falls back to the model family and the
+// listing is not retried for copilotModelsRetry, so an outage costs one
+// lookup rather than one per request.
 func (c *copilot) protocolFor(ctx context.Context, model string) string {
 	c.mu.Lock()
-	loaded := c.loaded
+	fetch := !c.loaded && time.Since(c.modelsTried) >= copilotModelsRetry
+	if fetch {
+		c.modelsTried = time.Now()
+	}
 	c.mu.Unlock()
-	if !loaded {
+	if fetch {
 		mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		_, _ = c.fetchModels(mctx)
 		cancel()
