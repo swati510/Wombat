@@ -44,6 +44,9 @@ type File struct {
 	Mode   os.FileMode `json:"mode,omitempty"`
 	Size   int64       `json:"size,omitempty"`
 	SHA256 string      `json:"sha256,omitempty"`
+
+	// modTime is only used to recognise an unchanged tree between snapshots.
+	modTime int64
 }
 
 // Manifest describes one checkpoint. The actual file contents live in a
@@ -83,6 +86,44 @@ type Manager struct {
 		sync.Mutex
 		last string
 	}
+
+	// Guarded by mu. snapshots counts commits since the last maintenance run,
+	// pendingPrune counts retention drops not yet reclaimed, index is the
+	// retention listing cached in memory (newest first), and lastSnap
+	// describes the previous snapshot for no-change deduplication.
+	snapshots    int
+	pendingPrune int
+	index        []indexEntry
+	indexed      bool
+	lastSnap     snapState
+}
+
+// maintainEvery is how many snapshots may pass between `git gc --auto` runs.
+// gc --auto is a no-op until the repository is big enough, but it still costs a
+// subprocess, so it does not need to run after every snapshot.
+var maintainEvery = 25
+
+// racyWindow is how recent a file's mtime may be, relative to the previous
+// snapshot's scan, before a matching fingerprint stops being trustworthy. A
+// write within the filesystem's timestamp granularity could otherwise leave
+// size and mtime unchanged.
+const racyWindow = 2 * time.Second
+
+type indexEntry struct {
+	ID      string
+	Created time.Time
+}
+
+// snapState records what the previous snapshot saw. A new snapshot with the
+// same scope and the same file fingerprint, taken when no file is racily
+// recent, would capture an identical tree, so the previous checkpoint is
+// reused instead of staging and committing again.
+type snapState struct {
+	id        string
+	full      bool
+	scope     string
+	fp        string
+	scannedAt time.Time
 }
 
 // RootForSession returns the private checkpoint directory for a session.
@@ -413,6 +454,7 @@ func (m *Manager) scan(scope string) scanResult {
 		}
 		out.files = append(out.files, File{
 			Path: rel, Exists: true, Mode: info.Mode().Perm(), Size: info.Size(),
+			modTime: info.ModTime().UnixNano(),
 		})
 		return nil
 	})
@@ -437,6 +479,7 @@ func (m *Manager) Snapshot(reason string, paths []string) (string, error) {
 		files []File
 		scope []string
 	)
+	scanStart := time.Now()
 	if len(paths) == 0 {
 		res := m.scan("")
 		if res.overLimit {
@@ -464,6 +507,18 @@ func (m *Manager) Snapshot(reason string, paths []string) (string, error) {
 			files = append(files, res.files...)
 		}
 		files = dedupeFiles(files)
+	}
+
+	fp, newest := fingerprint(files)
+	scopeKey := strings.Join(scope, "\x00")
+	if prev := m.lastSnap; prev.id != "" && prev.full == (len(paths) == 0) &&
+		prev.scope == scopeKey && prev.fp == fp &&
+		newest < prev.scannedAt.Add(-racyWindow).UnixNano() &&
+		m.hasManifest(prev.id) {
+		// Nothing changed since the previous snapshot of these paths, so
+		// restoring it returns the same state.
+		m.mu.last = prev.id
+		return prev.id, nil
 	}
 
 	// Stage only the paths the mutation is about. Falling back to `add -A`
@@ -524,7 +579,7 @@ func (m *Manager) Snapshot(reason string, paths []string) (string, error) {
 		Scope:     scope,
 		Files:     files,
 	}
-	raw, err := json.MarshalIndent(manifest, "", "  ")
+	raw, err := json.Marshal(manifest)
 	if err != nil {
 		return "", err
 	}
@@ -532,9 +587,90 @@ func (m *Manager) Snapshot(reason string, paths []string) (string, error) {
 		return "", err
 	}
 	m.mu.last = id
+	m.lastSnap = snapState{id: id, full: len(paths) == 0, scope: scopeKey, fp: fp, scannedAt: scanStart}
+	if m.indexed {
+		m.index = append([]indexEntry{{ID: id, Created: manifest.Created}}, m.index...)
+	}
 	_, _ = m.pruneLocked(m.keep, false)
-	_, _ = m.git("gc", "--auto", "--quiet")
+	m.snapshots++
+	if m.snapshots >= maintainEvery {
+		m.snapshots = 0
+		_, _ = m.git("gc", "--auto", "--quiet")
+	}
 	return id, nil
+}
+
+// prewarmMinFiles is the workspace size below which Prewarm does nothing:
+// small trees snapshot fast enough that a background pass is not worth it.
+var prewarmMinFiles = 200
+
+// Prewarm stages the whole workspace into the shadow store in the background,
+// so the first full snapshot (taken before a mutating shell command) finds the
+// objects already written and only pays for the changes since. It records no
+// checkpoint. It holds the manager lock while it runs, so any snapshot taken
+// meanwhile waits for it rather than racing it. The returned channel closes
+// when the pass is finished.
+func (m *Manager) Prewarm() <-chan struct{} {
+	done := make(chan struct{})
+	if m == nil || m.disabled || m.skipSnapshots {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.skipSnapshots || m.lastSnap.id != "" {
+			return
+		}
+		if err := m.ensure(); err != nil {
+			return
+		}
+		res := m.scan("")
+		// An over-limit workspace is left for Snapshot to switch off, so the
+		// state DisabledReason reads is only ever written under the caller.
+		if res.overLimit || len(res.files) < prewarmMinFiles {
+			return
+		}
+		_, _ = m.git("add", "-A", "--ignore-errors", "--", ".")
+	}()
+	return done
+}
+
+// fingerprint summarises the scanned files by path, size, mode and mtime, and
+// returns the newest mtime seen.
+func fingerprint(files []File) (string, int64) {
+	h := sha1.New()
+	var newest int64
+	for _, f := range files {
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d\n", f.Path, f.Size, f.Mode, f.modTime)
+		if f.modTime > newest {
+			newest = f.modTime
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), newest
+}
+
+func (m *Manager) hasManifest(id string) bool {
+	_, err := os.Stat(filepath.Join(m.metaDir, safeID(id)+".json"))
+	return err == nil
+}
+
+// loadIndexLocked fills the cached retention listing from disk once.
+func (m *Manager) loadIndexLocked() error {
+	if m.indexed {
+		return nil
+	}
+	list, err := m.List()
+	if err != nil {
+		return err
+	}
+	m.index = m.index[:0]
+	for _, manifest := range list {
+		m.index = append(m.index, indexEntry{ID: manifest.ID, Created: manifest.Created})
+	}
+	m.indexed = true
+	return nil
 }
 
 func (m *Manager) skip(reason string) {
@@ -621,29 +757,38 @@ func (m *Manager) pruneLocked(keep int, aggressive bool) (int, error) {
 	if keep <= 0 {
 		return 0, nil
 	}
-	list, err := m.List()
-	if err != nil {
+	if aggressive {
+		// Re-read from disk: another process may have changed the store.
+		m.indexed = false
+	}
+	if err := m.loadIndexLocked(); err != nil {
 		return 0, err
 	}
-	removed := 0
-	for i, manifest := range list {
-		if i < keep {
-			continue
-		}
-		_ = os.Remove(filepath.Join(m.metaDir, safeID(manifest.ID)+".json"))
-		_, _ = m.git("update-ref", "-d", m.ref(manifest.ID))
-		removed++
-	}
-	if removed == 0 {
+	if len(m.index) <= keep {
 		return 0, nil
 	}
+	removed := 0
+	for _, entry := range m.index[keep:] {
+		_ = os.Remove(filepath.Join(m.metaDir, safeID(entry.ID)+".json"))
+		_, _ = m.git("update-ref", "-d", m.ref(entry.ID))
+		removed++
+	}
+	m.index = m.index[:keep]
 	if aggressive {
 		// Pack live objects and drop unreachable snapshots. The shared store
 		// may be in use by another session, so keep the one-hour grace.
 		_, _ = m.git("gc", "--quiet", "--prune=1.hour.ago")
+		m.snapshots = 0
 	} else {
-		_, _ = m.git("prune", "--expire=1.hour.ago")
-		_, _ = m.git("gc", "--auto", "--quiet")
+		// Dropped snapshots only leave loose objects behind; reclaim them in
+		// batches rather than paying two git processes on every snapshot.
+		m.pendingPrune += removed
+		if m.pendingPrune >= maintainEvery {
+			m.pendingPrune = 0
+			_, _ = m.git("prune", "--expire=1.hour.ago")
+			_, _ = m.git("gc", "--auto", "--quiet")
+			m.snapshots = 0
+		}
 	}
 	return removed, nil
 }
@@ -673,6 +818,7 @@ func (m *Manager) purgeUnsafeLocked() (int, error) {
 		}
 	}
 	removeMeta(m.metaDir)
+	m.index, m.indexed, m.lastSnap = nil, false, snapState{}
 	_ = os.Remove(filepath.Join(m.root, "index"))
 	if !m.legacy {
 		store := filepath.Dir(m.gitDir)
@@ -973,6 +1119,13 @@ func (m *Manager) Restore(id string) error {
 	if m.disabled {
 		return errors.New("checkpoints need git; install git to restore")
 	}
+	// Restoring rewrites the workspace, so a cached "nothing changed" verdict
+	// from before it no longer holds.
+	defer func() {
+		m.mu.Lock()
+		m.lastSnap = snapState{}
+		m.mu.Unlock()
+	}()
 	manifest, err := m.load(id)
 	if err != nil {
 		return err
