@@ -21,7 +21,12 @@ All notable changes to Wombat are recorded here. The format follows
 - **Prompt cache kept across the whole conversation.** The last two messages
   carry cache breakpoints, and the task ledger moved out of the system
   prompt into the per-step task state, so plan updates no longer invalidate
-  the cache.
+  the cache. A task-state note is added only when the state changes and then
+  stays where it was sent, so every request begins with the previous one
+  unchanged; caches that match whole earlier requests (OpenAI-style) now hit
+  on every step. Responses API requests also send a per-session
+  `prompt_cache_key`, and the note rides on the latest tool result there so
+  it does not cut off the model's earlier reasoning.
 - **Smaller tool results.** Command output keeps its first and last parts up
   to 400 lines / 30 KB with a note on how to see more; file reads stop at a
   line boundary at 60 KB with the offset to continue from; grep and glob are
