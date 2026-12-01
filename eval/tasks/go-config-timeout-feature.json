@@ -1,0 +1,21 @@
+{
+  "id": "go-config-timeout-feature",
+  "name": "Add a config option used in two places",
+  "prompt": "Add a request timeout setting. Config gets a Timeout field (time.Duration) loaded from the APP_TIMEOUT environment variable as a Go duration string, defaulting to 30s when unset or invalid. NewClient must use it for the HTTP client timeout. The tests describe the expected behaviour; run `go test ./...` to verify and do not modify them.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n",
+    "config/config.go": "package config\n\nimport \"os\"\n\ntype Config struct {\n\tBaseURL string\n}\n\nfunc Load() Config {\n\tc := Config{BaseURL: \"https://example.com\"}\n\tif v := os.Getenv(\"APP_BASE_URL\"); v != \"\" {\n\t\tc.BaseURL = v\n\t}\n\treturn c\n}\n",
+    "config/config_test.go": "package config\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestTimeout(t *testing.T) {\n\tt.Setenv(\"APP_TIMEOUT\", \"\")\n\tif Load().Timeout != 30*time.Second {\n\t\tt.Fatal(Load().Timeout)\n\t}\n\tt.Setenv(\"APP_TIMEOUT\", \"5s\")\n\tif Load().Timeout != 5*time.Second {\n\t\tt.Fatal(Load().Timeout)\n\t}\n\tt.Setenv(\"APP_TIMEOUT\", \"soon\")\n\tif Load().Timeout != 30*time.Second {\n\t\tt.Fatal(Load().Timeout)\n\t}\n}\n",
+    "client/client.go": "package client\n\nimport (\n\t\"net/http\"\n\n\t\"fixture/config\"\n)\n\ntype Client struct {\n\tBase string\n\tHTTP *http.Client\n}\n\nfunc NewClient(c config.Config) *Client {\n\treturn &Client{Base: c.BaseURL, HTTP: &http.Client{}}\n}\n",
+    "client/client_test.go": "package client\n\nimport (\n\t\"testing\"\n\t\"time\"\n\n\t\"fixture/config\"\n)\n\nfunc TestClientTimeout(t *testing.T) {\n\tc := NewClient(config.Config{BaseURL: \"x\", Timeout: 7 * time.Second})\n\tif c.HTTP.Timeout != 7*time.Second {\n\t\tt.Fatal(c.HTTP.Timeout)\n\t}\n}\n"
+  },
+  "check": [
+    "go test ./..."
+  ],
+  "tags": [
+    "go",
+    "multi-file",
+    "feature"
+  ],
+  "timeout_seconds": 420
+}

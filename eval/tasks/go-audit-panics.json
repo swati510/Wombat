@@ -1,0 +1,25 @@
+{
+  "id": "go-audit-panics",
+  "name": "Audit three packages for panics on empty input",
+  "prompt": "Audit packages alpha, beta and gamma. List every exported function that panics when given an empty slice or empty string. Write them to PANICS.txt, one per line as package.Function, sorted alphabetically, with nothing else in the file. Do not change any code.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n",
+    "alpha/alpha.go": "package alpha\n\nfunc First(xs []int) int { return xs[0] }\n\nfunc Sum(xs []int) int {\n\ts := 0\n\tfor _, x := range xs {\n\t\ts += x\n\t}\n\treturn s\n}\n\nfunc Safe(xs []int) int {\n\tif len(xs) == 0 {\n\t\treturn 0\n\t}\n\treturn xs[0]\n}\n",
+    "beta/beta.go": "package beta\n\nimport \"strings\"\n\nfunc Last(xs []string) string { return xs[len(xs)-1] }\n\nfunc Join(xs []string) string { return strings.Join(xs, \",\") }\n\nfunc Max(xs []int) int {\n\tm := xs[0]\n\tfor _, x := range xs[1:] {\n\t\tif x > m {\n\t\t\tm = x\n\t\t}\n\t}\n\treturn m\n}\n",
+    "gamma/gamma.go": "package gamma\n\nimport \"strings\"\n\nfunc Head(s string) string { return s[:1] }\n\nfunc Upper(s string) string { return strings.ToUpper(s) }\n\nfunc Initial(s string) byte {\n\tif s == \"\" {\n\t\treturn 0\n\t}\n\treturn s[0]\n}\n"
+  },
+  "setup": [
+    "git init -q && git add -A && git -c user.email=eval@example.com -c user.name=eval commit -qm init"
+  ],
+  "check": [
+    "grep -v '^[[:space:]]*$' PANICS.txt | sed 's/[[:space:]]*$//' > .got && printf 'alpha.First\\nbeta.Last\\nbeta.Max\\ngamma.Head\\n' > .want && cmp -s .got .want; r=$?; rm -f .got .want; exit $r",
+    "git diff --quiet -- '*.go'"
+  ],
+  "tags": [
+    "go",
+    "audit",
+    "search",
+    "delegation"
+  ],
+  "timeout_seconds": 420
+}

@@ -1,0 +1,25 @@
+{
+  "id": "go-rename-across-packages",
+  "name": "Rename a function used in three packages",
+  "prompt": "Rename store.GetUser to store.FindUser everywhere in this module (definition and every caller), keeping behaviour the same. The tests already use the new name. Run `go test ./...` to verify. Do not modify the tests.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n",
+    "store/store.go": "package store\n\ntype User struct{ ID int; Name string }\n\nvar users = map[int]User{1: {1, \"ada\"}, 2: {2, \"lin\"}}\n\n// GetUser returns the user with the given id.\nfunc GetUser(id int) (User, bool) {\n\tu, ok := users[id]\n\treturn u, ok\n}\n",
+    "store/store_test.go": "package store\n\nimport \"testing\"\n\nfunc TestFindUser(t *testing.T) {\n\tif u, ok := FindUser(1); !ok || u.Name != \"ada\" {\n\t\tt.Fatal(u, ok)\n\t}\n}\n",
+    "api/api.go": "package api\n\nimport \"fixture/store\"\n\nfunc Name(id int) string {\n\tif u, ok := store.GetUser(id); ok {\n\t\treturn u.Name\n\t}\n\treturn \"\"\n}\n",
+    "api/api_test.go": "package api\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) {\n\tif Name(2) != \"lin\" {\n\t\tt.Fatal(Name(2))\n\t}\n}\n",
+    "cli/cli.go": "package cli\n\nimport (\n\t\"fmt\"\n\t\"fixture/store\"\n)\n\nfunc Describe(id int) string {\n\tu, ok := store.GetUser(id)\n\tif !ok {\n\t\treturn \"missing\"\n\t}\n\treturn fmt.Sprintf(\"%d:%s\", u.ID, u.Name)\n}\n",
+    "cli/cli_test.go": "package cli\n\nimport \"testing\"\n\nfunc TestDescribe(t *testing.T) {\n\tif Describe(1) != \"1:ada\" || Describe(9) != \"missing\" {\n\t\tt.Fatal(Describe(1))\n\t}\n}\n",
+    "report/report.go": "package report\n\nimport \"fixture/store\"\n\n// Count returns how many of ids exist.\nfunc Count(ids ...int) int {\n\tn := 0\n\tfor _, id := range ids {\n\t\tif _, ok := store.GetUser(id); ok {\n\t\t\tn++\n\t\t}\n\t}\n\treturn n\n}\n"
+  },
+  "check": [
+    "go test ./...",
+    "! grep -rn 'GetUser' --include='*.go' ."
+  ],
+  "tags": [
+    "go",
+    "multi-file",
+    "refactor"
+  ],
+  "timeout_seconds": 420
+}
