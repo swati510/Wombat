@@ -157,7 +157,10 @@ func (m *Manager) resolveBase(base string) (string, error) {
 	if base != "" {
 		return base, nil
 	}
-	return m.WorkingBase()
+	// Pinning a shared base and recording the user's staging belong to the
+	// start of a write batch (WorkingBase); a fallback here must not
+	// overwrite that record with staging the merges themselves produced.
+	return m.workingBase(false)
 }
 
 // WorkingBase returns a commit holding the main workspace's tracked files as
@@ -166,7 +169,14 @@ func (m *Manager) resolveBase(base string) (string, error) {
 // touches neither the files, the index, the branch nor the stash list. Writers
 // branch from it, so they see the user's work in progress, and their patches
 // apply cleanly back onto it. Untracked files are not included.
+//
+// It also records the user's staging area so Unstage can put it back after
+// writer patches merge; call it once at the start of a write batch.
 func (m *Manager) WorkingBase() (string, error) {
+	return m.workingBase(true)
+}
+
+func (m *Manager) workingBase(record bool) (string, error) {
 	if m == nil {
 		return "", errors.New("worktree manager is nil")
 	}
@@ -174,12 +184,19 @@ func (m *Manager) WorkingBase() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("snapshot uncommitted changes: %w", err)
 	}
-	if snap = strings.TrimSpace(snap); snap != "" {
-		if tree, err := gitOutput(m.Repo, "write-tree"); err == nil {
-			m.mu.Lock()
-			m.userIndex = strings.TrimSpace(tree)
-			m.mu.Unlock()
+	snap = strings.TrimSpace(snap)
+	if record {
+		index := ""
+		if snap != "" {
+			if tree, err := gitOutput(m.Repo, "write-tree"); err == nil {
+				index = strings.TrimSpace(tree)
+			}
 		}
+		m.mu.Lock()
+		m.userIndex = index
+		m.mu.Unlock()
+	}
+	if snap != "" {
 		return snap, nil
 	}
 	head, err := gitOutput(m.Repo, "rev-parse", "HEAD")
@@ -383,7 +400,9 @@ func (m *Manager) ApplyPatch3Way(patch string) error {
 	// Line the index up with the files on disk for these paths, so changes
 	// the user made but did not stage do not block the merge. Unstage puts
 	// the user's staging area back afterwards.
-	_ = runGitInput(m.Repo, "", append([]string{"add", "-A", "--"}, paths...)...)
+	if err := m.stagePaths(paths); err != nil {
+		return err
+	}
 	if err := runGitInput(m.Repo, patch, "apply", "--3way", "--binary", "-"); err != nil {
 		_ = runGitInput(m.Repo, "", append([]string{"reset", "-q", "--"}, paths...)...)
 		for _, snap := range snaps {
@@ -391,10 +410,49 @@ func (m *Manager) ApplyPatch3Way(patch string) error {
 		}
 		// Keep the index aligned with the restored worktree; the whole merge
 		// batch is unstaged when it finishes.
-		_ = runGitInput(m.Repo, "", append([]string{"add", "-A", "--"}, paths...)...)
+		_ = m.stagePaths(paths)
 		return err
 	}
 	return nil
+}
+
+// stagePaths makes the index match the files on disk for paths. Paths that
+// neither exist nor are tracked (files a patch is about to create) are left
+// out: git add refuses the whole call when any pathspec matches nothing.
+func (m *Manager) stagePaths(paths []string) error {
+	tracked := map[string]bool{}
+	if out, err := gitOutput(m.Repo, append([]string{"ls-files", "-z", "--"}, paths...)...); err == nil {
+		for _, p := range strings.Split(out, "\x00") {
+			if p != "" {
+				tracked[p] = true
+			}
+		}
+	}
+	var keep []string
+	for _, p := range paths {
+		if tracked[p] {
+			keep = append(keep, p)
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(m.Repo, p)); err == nil {
+			keep = append(keep, p)
+		}
+	}
+	if len(keep) == 0 {
+		return nil
+	}
+	return runGitInput(m.Repo, "", append([]string{"add", "-A", "--"}, keep...)...)
+}
+
+// ForgetUserIndex drops the recorded staging area, so a later Unstage cannot
+// restore one from an earlier turn. Call it at the start of each turn.
+func (m *Manager) ForgetUserIndex() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.userIndex = ""
+	m.mu.Unlock()
 }
 
 // StagePatchPaths makes the index match the worktree for the files a patch
@@ -408,9 +466,6 @@ func (m *Manager) StagePatchPaths(patch string) error {
 	return runGitInput(m.Repo, "", append([]string{"add", "-A", "--"}, paths...)...)
 }
 
-// Unstage returns the index to HEAD while keeping the merged files in the
-// worktree. Writer merges are staged while a batch runs so later three-way
-// merges have an index that matches the worktree.
 // Unstage clears what merging writer patches staged, leaving their changes
 // in the files. When writers started from uncommitted work, the user's own
 // staged changes are restored exactly instead of being cleared too.

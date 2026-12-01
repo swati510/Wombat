@@ -89,8 +89,25 @@ type planSession struct {
 	done   chan struct{}
 }
 
+// planHasPendingWrites reports whether the plan still has write steps to run.
+// Only those need a pinned writer base; a scouts-only plan should not snapshot
+// the workspace.
+func (o *Orchestrator) planHasPendingWrites() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.ledger == nil {
+		return false
+	}
+	for _, step := range o.ledger.Steps {
+		if normalizeStepKind(step.Kind) == StepWrite && step.Status != StepCompleted {
+			return true
+		}
+	}
+	return false
+}
+
 func (o *Orchestrator) runPlan(ctx context.Context, a runPlanArgs) (string, error) {
-	if o.cfg.FullWorkers && o.worktrees != nil {
+	if o.worktrees != nil && o.planHasPendingWrites() {
 		o.ensureWriterBase()
 	}
 	if a.Cancel && len(a.Steps) > 0 {

@@ -389,6 +389,7 @@ func (o *Orchestrator) beginTurn() {
 	o.activeAgents = 0
 	o.writerBase = ""
 	o.mu.Unlock()
+	o.worktrees.ForgetUserIndex()
 }
 
 func (o *Orchestrator) Delegations() int {
