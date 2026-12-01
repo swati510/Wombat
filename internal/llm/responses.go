@@ -197,6 +197,13 @@ func (r *responses) Chat(ctx context.Context, req Request, onDelta func(string))
 	if req.System != "" {
 		body["instructions"] = req.System
 	}
+	// The server picks a cache by the start of the request, which every
+	// session shares. With many sessions running at once that cache overflows
+	// and requests land where only the system prompt is cached. A per-session
+	// key keeps each conversation next to its own cached history.
+	if req.SessionID != "" {
+		body["prompt_cache_key"] = req.SessionID
+	}
 	if reasoningEnabled(r.name, req.Model, isReasoningModel) {
 		body["reasoning"] = map[string]any{"summary": "auto"}
 		if effort := reasoningEffort(req.Reasoning); effort != "" {

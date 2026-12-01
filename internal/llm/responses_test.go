@@ -47,10 +47,14 @@ data: {"type":"response.completed","response":{"status":"completed","output":[{"
 		Model:       "gpt-x",
 		System:      "sys",
 		Messages:    []Message{{Role: "user", Content: "hi"}},
+		SessionID:   "s-123",
 		OnReasoning: func(s string) { thoughts += s },
 	}, func(s string) { deltas += s })
 	if err != nil {
 		t.Fatal(err)
+	}
+	if gotBody["prompt_cache_key"] != "s-123" {
+		t.Errorf("prompt_cache_key = %v, want the session id", gotBody["prompt_cache_key"])
 	}
 	if res.Content != "Hello" || deltas != "Hello" || thoughts != "Think" || res.Reasoning != "Think" {
 		t.Fatalf("content=%q deltas=%q thoughts=%q", res.Content, deltas, thoughts)
