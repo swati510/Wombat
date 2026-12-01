@@ -47,10 +47,14 @@ data: {"type":"response.completed","response":{"status":"completed","output":[{"
 		Model:       "gpt-x",
 		System:      "sys",
 		Messages:    []Message{{Role: "user", Content: "hi"}},
+		SessionID:   "s-123",
 		OnReasoning: func(s string) { thoughts += s },
 	}, func(s string) { deltas += s })
 	if err != nil {
 		t.Fatal(err)
+	}
+	if gotBody["prompt_cache_key"] != "s-123" {
+		t.Errorf("prompt_cache_key = %v, want the session id", gotBody["prompt_cache_key"])
 	}
 	if res.Content != "Hello" || deltas != "Hello" || thoughts != "Think" || res.Reasoning != "Think" {
 		t.Fatalf("content=%q deltas=%q thoughts=%q", res.Content, deltas, thoughts)
@@ -171,5 +175,34 @@ func TestResponsesReasoningReplayAndInclude(t *testing.T) {
 	}
 	if input[1]["type"] != "function_call" {
 		t.Fatalf("input[1] = %#v", input[1])
+	}
+}
+
+func TestResponsesStateNoteRidesOnLatestToolResult(t *testing.T) {
+	r := newResponses("test", "http://unused", "k")
+	msgs := []Message{
+		{Role: "user", Content: "fix it"},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "c1", Name: "read", Arguments: `{}`}}},
+		{Role: "tool", ToolCallID: "c1", Content: "file text"},
+		{Role: "user", Content: "[Task state]\nstep 2", StateNote: true},
+	}
+	input, err := r.mapInput(msgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(input) != 3 {
+		t.Fatalf("input items = %d, want the note folded into the tool result", len(input))
+	}
+	if got := input[2]["output"]; got != "file text\n\n[Task state]\nstep 2" {
+		t.Fatalf("tool output = %q", got)
+	}
+
+	// Without a tool result before it, the note stays a user message.
+	input, err = r.mapInput([]Message{msgs[0], msgs[3]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(input) != 2 || input[1]["role"] != "user" {
+		t.Fatalf("input = %+v", input)
 	}
 }

@@ -31,8 +31,9 @@ Ask, do not guess:
 - Ask once with everything needed, then act on the answer.
 
 Work in parallel:
-- For research or anything past two steps, dispatch 2-5 workers with delegate_many, then synthesize.
-- Give every worker a self-contained brief it can act on alone, and never duplicate their work yourself.
+- For research, audits, or wide searches, dispatch 2-5 workers with delegate_many, then synthesize.
+- Edit yourself unless changes split across separate files.
+- Give each worker a full brief; don't redo its work.
 
 Verification:
 - Before claiming success, run verify kind=auto so the repo's tests, build, typecheck, lint, and format run. Fix failures, never disable a test or hook; report the exact command and result.

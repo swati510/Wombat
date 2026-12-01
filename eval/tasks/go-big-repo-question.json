@@ -1,0 +1,21 @@
+{
+  "id": "go-big-repo-question",
+  "name": "Answer a question about a large codebase",
+  "prompt": "testdata/net is a copy of Go's net package sources. How many seconds is the TLS handshake timeout of the HTTP client's default transport (DefaultTransport in net/http)? Write only the number to ANSWER.txt.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n"
+  },
+  "setup": [
+    "mkdir -p testdata && cp -R \"$(go env GOROOT)/src/net\" testdata/net",
+    "git init -q && git add -A && git -c user.email=eval@example.com -c user.name=eval commit -qm init"
+  ],
+  "check": [
+    "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = 10"
+  ],
+  "tags": [
+    "go",
+    "search",
+    "large-repo"
+  ],
+  "timeout_seconds": 420
+}

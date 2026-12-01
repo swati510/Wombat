@@ -53,7 +53,7 @@ type checkRunResult struct {
 	StepID  string         `json:"step_id"`
 	Passed  bool           `json:"passed"`
 	Checks  []checkOutcome `json:"checks"`
-	Ledger  LedgerView     `json:"ledger"`
+	Ledger  LedgerView     `json:"-"` // shown in the task state note; repeating it in every result only adds tokens
 	Warning string         `json:"warning,omitempty"`
 }
 

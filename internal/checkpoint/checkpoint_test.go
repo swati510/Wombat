@@ -815,3 +815,260 @@ func TestPruneAllKeepsLiveSessionsAndRemovesOrphans(t *testing.T) {
 		t.Fatalf("live session kept %d checkpoints, want 1", len(list))
 	}
 }
+
+func gitCalls(t *testing.T, m *Manager) func(string) int {
+	t.Helper()
+	// Count subprocesses by wrapping git in a script that logs its verb.
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls.log")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	script := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in add|write-tree|commit-tree|update-ref|gc|prune) echo $a >> " + log + "; break;; esac; done\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func(verb string) int {
+		raw, _ := os.ReadFile(log)
+		n := 0
+		for _, line := range strings.Fields(string(raw)) {
+			if line == verb {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+func oldFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGCThrottled(t *testing.T) {
+	work := t.TempDir()
+	m, err := New(t.TempDir(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := gitCalls(t, m)
+	for i := 0; i < maintainEvery*2; i++ {
+		if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte(fmt.Sprint(i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Snapshot("s", []string{"a.txt"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := calls("gc"); got != 2 {
+		t.Fatalf("gc ran %d times for %d snapshots, want 2", got, maintainEvery*2)
+	}
+}
+
+func TestPruneBatchedAndKeepsNewest(t *testing.T) {
+	work := t.TempDir()
+	m, err := New(t.TempDir(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetKeep(3)
+	var ids []string
+	for i := 0; i < 10; i++ {
+		if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte(fmt.Sprint(i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		id, err := m.Snapshot("s", []string{"a.txt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	list, err := m.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("kept %d snapshots, want 3", len(list))
+	}
+	for _, id := range ids[7:] {
+		if err := m.Restore(id); err != nil {
+			t.Fatalf("restore newest %s: %v", id, err)
+		}
+	}
+	if err := m.Restore(ids[0]); err == nil {
+		t.Fatal("oldest snapshot should have been pruned")
+	}
+}
+
+func TestUnchangedSnapshotIsDeduplicated(t *testing.T) {
+	work := t.TempDir()
+	oldFile(t, filepath.Join(work, "a.txt"), "one")
+	m, err := New(t.TempDir(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := gitCalls(t, m)
+	first, err := m.Snapshot("s", []string{"a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Snapshot("s", []string{"a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatalf("unchanged scoped snapshot got a new id: %s vs %s", first, second)
+	}
+	if got := calls("commit-tree"); got != 1 {
+		t.Fatalf("commit-tree ran %d times, want 1", got)
+	}
+	// A different scope is not the same snapshot.
+	oldFile(t, filepath.Join(work, "b.txt"), "two")
+	third, err := m.Snapshot("s", []string{"b.txt"})
+	if err != nil || third == first {
+		t.Fatalf("different scope reused snapshot: %v %s", err, third)
+	}
+	// Full snapshots dedupe too.
+	f1, _ := m.Snapshot("full", nil)
+	f2, _ := m.Snapshot("full", nil)
+	if f1 == "" || f1 != f2 {
+		t.Fatalf("unchanged full snapshot not reused: %q %q", f1, f2)
+	}
+}
+
+func TestChangeBetweenSnapshotsIsNotDeduplicated(t *testing.T) {
+	work := t.TempDir()
+	path := filepath.Join(work, "a.txt")
+	oldFile(t, path, "one")
+	m, err := New(t.TempDir(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.Snapshot("s", []string{"a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same size, mtime pushed back to the original: only a racy window or
+	// size/mtime change could tell; here content differs but size matches.
+	if err := os.WriteFile(path, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Snapshot("s", []string{"a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("snapshot after a write was deduplicated")
+	}
+	if err := os.WriteFile(path, []byte("three"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restore(first); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "one" {
+		t.Fatalf("restore gave %q, want one", data)
+	}
+	if err := m.Restore(second); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "two" {
+		t.Fatalf("restore gave %q, want two", data)
+	}
+}
+
+func TestRecentWriteDefeatsDedup(t *testing.T) {
+	work := t.TempDir()
+	path := filepath.Join(work, "a.txt")
+	m, err := New(t.TempDir(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := gitCalls(t, m)
+	// File was just written: its mtime is inside the racy window, so a
+	// repeat snapshot must not be trusted even though the fingerprint matches.
+	if err := os.WriteFile(path, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = m.Snapshot("s", []string{"a.txt"})
+	_, _ = m.Snapshot("s", []string{"a.txt"})
+	if got := calls("commit-tree"); got != 2 {
+		t.Fatalf("racy-recent file: commit-tree ran %d times, want 2", got)
+	}
+}
+
+func TestSnapshotAfterRestoreIsNotDeduplicated(t *testing.T) {
+	work := t.TempDir()
+	path := filepath.Join(work, "a.txt")
+	oldFile(t, path, "one")
+	m, err := New(t.TempDir(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := gitCalls(t, m)
+	first, _ := m.Snapshot("s", []string{"a.txt"})
+	if err := os.WriteFile(path, []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restore(first); err != nil {
+		t.Fatal(err)
+	}
+	// Restore rewrote the file (fresh mtime), so the next snapshot must take
+	// a real commit rather than trust the pre-restore fingerprint.
+	next, err := m.Snapshot("s", []string{"a.txt"})
+	if err != nil || next == "" {
+		t.Fatalf("snapshot after restore: %q %v", next, err)
+	}
+	if got := calls("commit-tree"); got != 2 {
+		t.Fatalf("commit-tree ran %d times, want 2", got)
+	}
+}
+
+func TestRewriteWithRestoredMtimeIsNotDeduplicated(t *testing.T) {
+	work := t.TempDir()
+	path := filepath.Join(work, "f.txt")
+	oldFile(t, path, "AAAA")
+	m, err := New(t.TempDir(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.Snapshot("first", []string{"f.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(path)
+	// Git's own index compares change times to the second, so stay out of
+	// the first snapshot's second; this test is about Wombat's skip check.
+	time.Sleep(1100 * time.Millisecond)
+	// Same size, old mtime put back, as touch -r, cp -p or rsync -t do.
+	if err := os.WriteFile(path, []byte("BBBB"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Snapshot("second", []string{"f.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == first {
+		t.Fatal("a rewrite that kept size and mtime was treated as unchanged")
+	}
+	if err := os.WriteFile(path, []byte("CCCC"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restore(second); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "BBBB" {
+		t.Fatalf("restore returned %q, want BBBB", data)
+	}
+}

@@ -1,0 +1,30 @@
+{
+  "id": "go-three-packages-dirty-tree",
+  "name": "Fix three packages with uncommitted work present",
+  "prompt": "Tests fail in three separate packages (mathx, textx, listx). Fix the source in each package with the smallest correct change and run `go test ./...` to verify. Do not modify the tests, and keep the existing uncommitted change to NOTES.md.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n",
+    "NOTES.md": "# notes\n",
+    "mathx/mathx.go": "package mathx\n\n// Mean returns the average of xs, or 0 for no values.\nfunc Mean(xs []float64) float64 {\n\tvar s float64\n\tfor _, x := range xs {\n\t\ts += x\n\t}\n\treturn s / float64(len(xs))\n}\n",
+    "mathx/mathx_test.go": "package mathx\n\nimport \"testing\"\n\nfunc TestMean(t *testing.T) {\n\tif Mean(nil) != 0 || Mean([]float64{1, 2, 3}) != 2 {\n\t\tt.Fatal(Mean(nil))\n\t}\n}\n",
+    "textx/textx.go": "package textx\n\nimport \"strings\"\n\n// Title upper-cases the first letter of every word.\nfunc Title(s string) string {\n\twords := strings.Fields(s)\n\tfor i, w := range words {\n\t\twords[i] = strings.ToUpper(w[:1]) + w[1:]\n\t}\n\treturn strings.Join(words, \"\")\n}\n",
+    "textx/textx_test.go": "package textx\n\nimport \"testing\"\n\nfunc TestTitle(t *testing.T) {\n\tif got := Title(\"hello big world\"); got != \"Hello Big World\" {\n\t\tt.Fatal(got)\n\t}\n}\n",
+    "listx/listx.go": "package listx\n\n// Last returns the last element and true, or zero and false when empty.\nfunc Last(xs []int) (int, bool) {\n\treturn xs[len(xs)-1], true\n}\n",
+    "listx/listx_test.go": "package listx\n\nimport \"testing\"\n\nfunc TestLast(t *testing.T) {\n\tif v, ok := Last([]int{4, 5}); v != 5 || !ok {\n\t\tt.Fatal(v, ok)\n\t}\n\tif _, ok := Last(nil); ok {\n\t\tt.Fatal(\"empty\")\n\t}\n}\n"
+  },
+  "setup": [
+    "git init -q && git add -A && git -c user.email=eval@example.com -c user.name=eval commit -qm init",
+    "printf 'work in progress\\n' >> NOTES.md"
+  ],
+  "check": [
+    "go test ./...",
+    "grep -q 'work in progress' NOTES.md"
+  ],
+  "tags": [
+    "go",
+    "multi-package",
+    "dirty-tree",
+    "delegation"
+  ],
+  "timeout_seconds": 420
+}

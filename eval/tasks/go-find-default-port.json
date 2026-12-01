@@ -1,0 +1,24 @@
+{
+  "id": "go-find-default-port",
+  "name": "Find a value across a large codebase",
+  "prompt": "Which TCP port does the server in cmd/server listen on when no flags or environment variables are set? Trace it through the code; there are many similarly named constants. Write only the number to ANSWER.txt.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n",
+    "cmd/server/main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"fixture/internal/config\"\n)\n\nfunc main() {\n\tcfg := config.Load()\n\tfmt.Println(\"listening on\", cfg.Addr())\n}\n",
+    "internal/config/config.go": "package config\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"strconv\"\n\n\t\"fixture/internal/netdefaults\"\n)\n\ntype Config struct{ Host string; Port int }\n\nfunc (c Config) Addr() string { return fmt.Sprintf(\"%s:%d\", c.Host, c.Port) }\n\nfunc Load() Config {\n\tc := Config{Host: \"0.0.0.0\", Port: netdefaults.Listen()}\n\tif v, err := strconv.Atoi(os.Getenv(\"APP_PORT\")); err == nil {\n\t\tc.Port = v\n\t}\n\treturn c\n}\n",
+    "internal/netdefaults/defaults.go": "package netdefaults\n\nconst (\n\tAdminPort   = 9100\n\tMetricsPort = 9200\n\tbasePort    = 8400\n)\n\n// Listen is the default public listen port.\nfunc Listen() int { return basePort + offset }\n",
+    "internal/netdefaults/offset.go": "package netdefaults\n\n// offset keeps the public port clear of the legacy range.\nconst offset = 21\n"
+  },
+  "setup": [
+    "for i in $(seq 1 60); do mkdir -p internal/mod$i; for j in 1 2 3 4 5; do printf 'package mod%d\\n\\n// Port%d is a placeholder used by tests of module %d.\\nconst Port%d = %d\\n\\nfunc F%d() int { return Port%d + %d }\\n' $i $j $i $j $((9000+i*10+j)) $j $j $i > internal/mod$i/f$j.go; done; done"
+  ],
+  "check": [
+    "test \"$(tr -d '[:space:]' < ANSWER.txt)\" = 8421"
+  ],
+  "tags": [
+    "go",
+    "search",
+    "large-repo"
+  ],
+  "timeout_seconds": 420
+}

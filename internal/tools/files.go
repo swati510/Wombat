@@ -137,14 +137,36 @@ func (t *Read) Run(_ context.Context, raw json.RawMessage, env *Env) (string, er
 	if end > total {
 		end = total
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s (lines %d-%d of %d)\n", a.Path, offset, end, total)
+	// Stop at a line boundary once the result is large and say where to
+	// continue, rather than cutting the middle out of the file.
 	width := len(fmt.Sprintf("%d", end))
+	var body strings.Builder
+	last := end
 	for i := offset; i <= end; i++ {
-		fmt.Fprintf(&b, "%*d| %s\n", width, i, lines[i-1])
+		line := lines[i-1]
+		if len(line) > readMaxLineBytes {
+			line = line[:readMaxLineBytes] + fmt.Sprintf(" … [line shortened, %d bytes]", len(lines[i-1]))
+		}
+		if body.Len() > 0 && body.Len()+len(line) > readMaxBytes {
+			last = i - 1
+			break
+		}
+		fmt.Fprintf(&body, "%*d| %s\n", width, i, line)
 	}
-	return Truncate(strings.TrimSuffix(b.String(), "\n"), 0, 0, 400*1024), nil
+	header := fmt.Sprintf("%s (lines %d-%d of %d)\n", a.Path, offset, last, total)
+	out := header + strings.TrimSuffix(body.String(), "\n")
+	if last < end {
+		out += fmt.Sprintf("\n[stopped at line %d to keep the result small; continue with offset=%d]", last, last+1)
+	}
+	return out, nil
 }
+
+const (
+	// readMaxBytes bounds one read result; larger files are read in parts.
+	readMaxBytes = 60 * 1024
+	// readMaxLineBytes shortens single huge lines such as minified files.
+	readMaxLineBytes = 2000
+)
 
 // isBinaryData reports whether the bytes look like a binary file. NUL bytes
 // and a high share of invalid UTF-8 are the signals; ordinary source files,

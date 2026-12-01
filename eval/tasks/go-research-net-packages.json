@@ -1,0 +1,25 @@
+{
+  "id": "go-research-net-packages",
+  "name": "Research four facts across a large codebase",
+  "prompt": "testdata/net is a copy of Go's net package sources. Answer four independent questions by reading the code, then write RESEARCH.md containing exactly these four lines with the values filled in and nothing else:\nmultipart_memory_bytes=<bytes of a multipart form net/http keeps in memory when a handler calls Request.FormValue>\nfcgi_max_record_bytes=<largest record body net/http/fcgi writes in one record>\nrpc_default_path=<HTTP path net/rpc serves RPC on by default>\nchunk_line_max_bytes=<longest chunk-size line the HTTP chunked-encoding reader accepts>\nGive plain integers for byte counts.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n"
+  },
+  "setup": [
+    "mkdir -p testdata && cp -R \"$(go env GOROOT)/src/net\" testdata/net",
+    "git init -q && git add -A && git -c user.email=eval@example.com -c user.name=eval commit -qm init"
+  ],
+  "check": [
+    "grep -qE '^multipart_memory_bytes *= *33554432 *$' RESEARCH.md",
+    "grep -qE '^fcgi_max_record_bytes *= *65535 *$' RESEARCH.md",
+    "grep -qE '^rpc_default_path *= *`?/_goRPC_`? *$' RESEARCH.md",
+    "grep -qE '^chunk_line_max_bytes *= *4095 *$' RESEARCH.md"
+  ],
+  "tags": [
+    "go",
+    "research",
+    "large-repo",
+    "delegation"
+  ],
+  "timeout_seconds": 600
+}

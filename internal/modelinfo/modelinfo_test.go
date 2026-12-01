@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const fixture = `{
@@ -176,5 +178,107 @@ func TestRefreshKeepsStaleCatalogueOnFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(cacheFile); err == nil {
 		t.Fatal("a failed refresh must not write a cache")
+	}
+}
+
+func useServer(t *testing.T, h http.HandlerFunc, cache string) {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	oldURL, oldClient, oldCache := sourceURL, client, cacheFile
+	sourceURL, client, cacheFile = srv.URL+"/api.json", srv.Client(), cache
+	t.Cleanup(func() {
+		background.Wait()
+		sourceURL, client, cacheFile = oldURL, oldClient, oldCache
+		set(nil)
+	})
+}
+
+func staleCache(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "models-dev.json")
+	if err := os.WriteFile(path, []byte(fixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * maxAge)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestEnsureInBackgroundDoesNotWaitWithStaleCache(t *testing.T) {
+	refreshed := make(chan struct{})
+	path := staleCache(t)
+	useServer(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(500 * time.Millisecond)
+		_, _ = w.Write([]byte(fixture))
+		close(refreshed)
+	}, path)
+
+	start := time.Now()
+	EnsureInBackground(context.Background())
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Fatalf("startup waited %v on the network", d)
+	}
+	select {
+	case <-refreshed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background refresh never ran")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !fresh() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !fresh() {
+		t.Fatal("cache not rewritten after the background refresh")
+	}
+}
+
+func TestEnsureInBackgroundDefersRetryWhenOffline(t *testing.T) {
+	var calls int32
+	path := staleCache(t)
+	useServer(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		http.Error(w, "offline", http.StatusBadGateway)
+	}, path)
+
+	EnsureInBackground(context.Background())
+	deadline := time.Now().Add(2 * time.Second)
+	for !fresh() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !fresh() {
+		t.Fatal("a failed refresh must postpone the next attempt")
+	}
+	EnsureInBackground(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("download tried %d times, want 1", n)
+	}
+}
+
+func TestEnsureInBackgroundWaitsWithoutAnyCache(t *testing.T) {
+	useServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(fixture))
+	}, filepath.Join(t.TempDir(), "models-dev.json"))
+	set(nil)
+	EnsureInBackground(context.Background())
+	if _, ok := Lookup("opencode-go", "deepseek-v4.1-flash"); !ok {
+		t.Fatal("first run must load the catalogue before returning")
+	}
+}
+
+func TestEnsureInBackgroundOfflineFirstRunWaitsOnce(t *testing.T) {
+	var calls int32
+	useServer(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		http.Error(w, "offline", http.StatusBadGateway)
+	}, filepath.Join(t.TempDir(), "models-dev.json"))
+	set(nil)
+	EnsureInBackground(context.Background())
+	EnsureInBackground(context.Background())
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("offline first run tried the download %d times, want 1", n)
 	}
 }

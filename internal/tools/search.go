@@ -1,17 +1,26 @@
 package tools
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+)
+
+// Result-size caps for grep and glob. Output beyond these is replaced by a
+// note saying how much was omitted, so the model can narrow the search
+// instead of paying for hundreds of kilobytes of context.
+const (
+	grepMaxLines  = 100       // matching lines returned by grep
+	grepMaxBytes  = 20 * 1024 // bytes of grep output returned
+	grepScanLimit = 1000      // matches collected so the omitted count is meaningful
+	globMaxPaths  = 200       // paths returned by glob
+	globScanLimit = 5000      // paths collected by the Go fallback before it stops
+	grepMaxFile   = 2 << 20   // files larger than this are not searched
 )
 
 var skipDirs = map[string]bool{
@@ -63,13 +72,25 @@ func matchPath(re *regexp.Regexp, pattern, rel string) bool {
 	return re.MatchString(rel)
 }
 
-func walk(root string, fn func(path string, d fs.DirEntry) error) error {
+// walk visits every non-skipped entry under root. ig may be nil; when set,
+// entries matching the root .gitignore are skipped (directories wholesale).
+func walk(root string, ig *simpleIgnore, fn func(path string, d fs.DirEntry) error) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if d.IsDir() && path != root && skipDirs[d.Name()] {
-			return filepath.SkipDir
+		if path != root {
+			if d.IsDir() && skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			if ig != nil {
+				if rel, rerr := filepath.Rel(root, path); rerr == nil && ig.ignored(filepath.ToSlash(rel), d.IsDir()) {
+					if d.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+			}
 		}
 		return fn(path, d)
 	})
@@ -94,7 +115,7 @@ func (t *Glob) Schema() map[string]any {
 	}, "pattern")
 }
 
-func (t *Glob) Run(_ context.Context, raw json.RawMessage, env *Env) (string, error) {
+func (t *Glob) Run(ctx context.Context, raw json.RawMessage, env *Env) (string, error) {
 	a, err := decode[globArgs](raw)
 	if err != nil {
 		return "", fmt.Errorf("bad arguments: %w", err)
@@ -113,8 +134,35 @@ func (t *Glob) Run(_ context.Context, raw json.RawMessage, env *Env) (string, er
 			return "", err
 		}
 	}
+	matches, ok := rgGlob(ctx, root, a.Pattern, re)
+	capped := false
+	if !ok {
+		matches, capped = goGlob(root, a.Pattern, re)
+	}
+	sort.Strings(matches)
+	if len(matches) == 0 {
+		return "no files matched " + a.Pattern, nil
+	}
+	return formatGlob(matches, capped), nil
+}
+
+func formatGlob(matches []string, capped bool) string {
+	plus := ""
+	if capped {
+		plus = "+"
+	}
+	if len(matches) <= globMaxPaths {
+		return fmt.Sprintf("%d%s files:\n%s", len(matches), plus, strings.Join(matches, "\n"))
+	}
+	omitted := len(matches) - globMaxPaths
+	return fmt.Sprintf("%d%s files (showing first %d):\n%s\n… [%d%s more paths omitted; narrow with a more specific pattern or a subdirectory path]",
+		len(matches), plus, globMaxPaths, strings.Join(matches[:globMaxPaths], "\n"), omitted, plus)
+}
+
+func goGlob(root, pattern string, re *regexp.Regexp) ([]string, bool) {
 	var matches []string
-	_ = walk(root, func(path string, d fs.DirEntry) error {
+	capped := false
+	_ = walk(root, loadSimpleIgnore(root), func(path string, d fs.DirEntry) error {
 		if d.IsDir() {
 			return nil
 		}
@@ -122,20 +170,16 @@ func (t *Glob) Run(_ context.Context, raw json.RawMessage, env *Env) (string, er
 		if err != nil {
 			return nil
 		}
-		if matchPath(re, a.Pattern, rel) {
+		if matchPath(re, pattern, rel) {
 			matches = append(matches, filepath.ToSlash(rel))
-		}
-		if len(matches) >= 250 {
-			return filepath.SkipAll
+			if len(matches) >= globScanLimit {
+				capped = true
+				return filepath.SkipAll
+			}
 		}
 		return nil
 	})
-	sort.Strings(matches)
-	if len(matches) == 0 {
-		return "no files matched " + a.Pattern, nil
-	}
-	out := fmt.Sprintf("%d files:\n%s", len(matches), strings.Join(matches, "\n"))
-	return Truncate(out, 800, 0.95, 200*1024), nil
+	return matches, capped
 }
 
 type Grep struct{}
@@ -159,7 +203,7 @@ func (t *Grep) Schema() map[string]any {
 	}, "pattern")
 }
 
-func (t *Grep) Run(_ context.Context, raw json.RawMessage, env *Env) (string, error) {
+func (t *Grep) Run(ctx context.Context, raw json.RawMessage, env *Env) (string, error) {
 	a, err := decode[grepArgs](raw)
 	if err != nil {
 		return "", fmt.Errorf("bad arguments: %w", err)
@@ -185,71 +229,56 @@ func (t *Grep) Run(_ context.Context, raw json.RawMessage, env *Env) (string, er
 			return "", err
 		}
 	}
-	const maxMatches = 200
-	const maxFiles = 5000
-	scanned := 0
-	matchedFiles := map[string]bool{}
-	var out []string
-	truncated := false
-	_ = walk(root, func(path string, d fs.DirEntry) error {
-		if truncated {
-			return filepath.SkipAll
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil
-		}
-		if includeRe != nil && !matchPath(includeRe, a.Include, rel) {
-			return nil
-		}
-		if isProtectedPath(path) {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil || info.Size() > 2<<20 {
-			return nil
-		}
-		scanned++
-		if scanned > maxFiles {
-			truncated = true
-			return filepath.SkipAll
-		}
-		data, err := os.ReadFile(path)
-		if err != nil || bytes.IndexByte(data[:min(len(data), 1024)], 0) >= 0 {
-			return nil
-		}
-		sc := bufio.NewScanner(bytes.NewReader(data))
-		sc.Buffer(make([]byte, 64*1024), 1024*1024)
-		lineNo := 0
-		for sc.Scan() {
-			lineNo++
-			line := strings.TrimRight(sc.Text(), "\r")
-			if !re.MatchString(line) {
-				continue
-			}
-			text := strings.TrimSpace(line)
-			if len(text) > 240 {
-				text = text[:240] + "…"
-			}
-			out = append(out, fmt.Sprintf("%s:%d: %s", filepath.ToSlash(rel), lineNo, text))
-			matchedFiles[filepath.ToSlash(rel)] = true
-			if len(out) >= maxMatches {
-				truncated = true
-				return filepath.SkipAll
-			}
-		}
-		return nil
-	})
-	if len(out) == 0 {
+	hits, capped, ok := rgGrep(ctx, root, a.Pattern, includeRe, a.Include)
+	if !ok {
+		hits, capped = goGrep(root, re, includeRe, a.Include)
+	}
+	if len(hits) == 0 {
 		return "no matches for " + a.Pattern, nil
 	}
-	header := fmt.Sprintf("%d matches in %d files:\n", len(out), len(matchedFiles))
-	if truncated {
-		header = fmt.Sprintf("%d+ matches (capped) in %d+ files:\n", maxMatches, len(matchedFiles))
+	return RedactSecrets(formatGrep(hits, capped)), nil
+}
+
+type grepHit struct {
+	rel  string
+	line int
+	text string
+}
+
+func (h grepHit) String() string { return fmt.Sprintf("%s:%d: %s", h.rel, h.line, h.text) }
+
+func hitText(line string) string {
+	text := strings.TrimSpace(strings.TrimRight(line, "\r"))
+	if len(text) > 240 {
+		text = text[:240] + "…"
 	}
-	res := header + strings.Join(out, "\n")
-	return RedactSecrets(Truncate(res, 800, 0.9, 200*1024)), nil
+	return text
+}
+
+// formatGrep renders at most grepMaxLines / grepMaxBytes of hits and appends
+// a note describing what was left out.
+func formatGrep(hits []grepHit, capped bool) string {
+	shown, size := 0, 0
+	files := map[string]bool{}
+	var lines []string
+	for _, h := range hits {
+		line := h.String()
+		if shown >= grepMaxLines || (shown > 0 && size+len(line)+1 > grepMaxBytes) {
+			break
+		}
+		lines = append(lines, line)
+		files[h.rel] = true
+		shown++
+		size += len(line) + 1
+	}
+	omitted := len(hits) - shown
+	if omitted == 0 && !capped {
+		return fmt.Sprintf("%d matches in %d files:\n%s", shown, len(files), strings.Join(lines, "\n"))
+	}
+	plus := ""
+	if capped {
+		plus = "+"
+	}
+	return fmt.Sprintf("%d matches shown (capped) in %d files:\n%s\n… [%d%s more matches omitted; narrow with a more specific pattern, an include glob, or a subdirectory path]",
+		shown, len(files), strings.Join(lines, "\n"), omitted, plus)
 }

@@ -222,18 +222,16 @@ func (o *Orchestrator) releaseWorktree(wt *worktree.Worktree, keep bool) {
 	o.worktrees.Release(wt)
 }
 
-// ensureWriterBase pins a clean HEAD before a parallel full-access batch so
-// every worker starts from the same commit even if another worker merges
-// before the next worktree is created.
+// ensureWriterBase pins the workspace's current state before a parallel
+// write batch so every writer starts from the same commit even if another
+// writer merges before the next worktree is created. Uncommitted changes are
+// included (see worktree.WorkingBase).
 func (o *Orchestrator) ensureWriterBase() {
 	if o.worktrees == nil || o.currentWriterBase() != "" {
 		return
 	}
-	if clean, err := o.worktrees.Clean(); err != nil || !clean {
-		return
-	}
-	if head, err := o.worktrees.Head(); err == nil {
-		o.setWriterBase(head)
+	if base, err := o.worktrees.WorkingBase(); err == nil {
+		o.setWriterBase(base)
 	}
 }
 
@@ -341,6 +339,19 @@ func Attach(ag *agent.Agent, cfg Config) (*Orchestrator, error) {
 		parts = append(parts, o.systemPrompt())
 		return strings.Join(parts, "\n\n")
 	}
+	prevState := ag.StateNote
+	ag.StateNote = func() string {
+		var parts []string
+		if prevState != nil {
+			if s := strings.TrimSpace(prevState()); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if s := o.stateNote(); s != "" {
+			parts = append(parts, s)
+		}
+		return strings.Join(parts, "\n\n")
+	}
 	prevRunStart := ag.RunStart
 	ag.RunStart = func() {
 		if prevRunStart != nil {
@@ -378,6 +389,7 @@ func (o *Orchestrator) beginTurn() {
 	o.activeAgents = 0
 	o.writerBase = ""
 	o.mu.Unlock()
+	o.worktrees.ForgetUserIndex()
 }
 
 func (o *Orchestrator) Delegations() int {
@@ -418,10 +430,44 @@ func (o *Orchestrator) todoItemsLocked() []todo.Item {
 	return items
 }
 
+// stateNote is the part of the orchestration context that changes as work
+// progresses: the ledger, the fleet hint and ledger warnings. It travels in
+// the per-step state note, not the system prompt, so updating the plan does
+// not invalidate the cached prompt and conversation.
+func (o *Orchestrator) stateNote() string {
+	o.mu.Lock()
+	empty := o.ledger == nil || (o.ledger.Goal == "" && len(o.ledger.Steps) == 0 && len(o.ledger.Facts) == 0)
+	view := ""
+	if !empty {
+		view = o.ledger.PromptView()
+	}
+	warning := o.loadWarning
+	o.mu.Unlock()
+
+	var b strings.Builder
+	if view != "" {
+		b.WriteString("Task ledger:\n")
+		b.WriteString(view)
+		b.WriteString("\n")
+	}
+	if o.cfg.ParallelAgents {
+		if n := o.independentSteps(); n >= 2 {
+			fmt.Fprintf(&b, "\nYour plan has %d independent steps. Dispatch them as one fleet with delegate_many "+
+				"(one worker per step) instead of doing them one at a time.\n", n)
+		}
+	}
+	if warning != "" {
+		b.WriteString("\nLedger warning: ")
+		b.WriteString(oneLine(warning, 500))
+		b.WriteString("\n")
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// systemPrompt is the fixed orchestration guidance. It must not depend on
+// anything that changes during a session; see stateNote.
 func (o *Orchestrator) systemPrompt() string {
 	o.mu.Lock()
-	view := o.ledger.PromptView()
-	warning := o.loadWarning
 	maxDelegations := o.cfg.MaxDelegations
 	writerWarn := o.writerWarn
 	o.mu.Unlock()
@@ -429,16 +475,7 @@ func (o *Orchestrator) systemPrompt() string {
 	var b strings.Builder
 	b.WriteString("## Orchestration\n")
 	b.WriteString("You are the lead agent: you own the plan, the edits, the commands, and the final answer. ")
-	b.WriteString("For work with three or more steps, call update_plan first and keep the ledger current.\n\n")
-	b.WriteString("### Task ledger\n")
-	b.WriteString(view)
-	b.WriteString("\n\n")
-	if o.cfg.ParallelAgents {
-		if n := o.independentSteps(); n >= 2 {
-			fmt.Fprintf(&b, "Your plan has %d independent steps. Dispatch them as one fleet with delegate_many "+
-				"(one worker per step) instead of doing them one at a time.\n\n", n)
-		}
-	}
+	b.WriteString("For work with three or more steps, call update_plan first and keep the ledger current; it is shown in the task state.\n\n")
 	b.WriteString("### Running the plan\n")
 	if o.worktrees != nil {
 		b.WriteString("After update_plan, call run_plan: ready steps run in parallel, a slow step does not stall other ready work, and timed-out steps retry once. Writers are isolated, reviewed, and merged only when checks pass. Do not add a review step or mark a failed write completed by hand.\n\n")
@@ -451,9 +488,9 @@ func (o *Orchestrator) systemPrompt() string {
 	}
 	b.WriteString("### Delegation\n")
 	if o.cfg.ParallelAgents {
-		b.WriteString("Parallel work is the default. For anything past two steps, dispatch delegate_many: ")
-		b.WriteString("two to five independent workers at the same time, each on a different angle. ")
-		b.WriteString("It is faster and uses fewer tokens than one thread at a time. ")
+		b.WriteString("Parallel work is the default for research, comparisons, audits, and searches across several areas: dispatch delegate_many with ")
+		b.WriteString("two to five read-only workers at the same time, each on a different angle. ")
+		b.WriteString("It is faster and uses fewer tokens than reading everything yourself, because each worker returns a short report. Make edits yourself unless they split into independent tasks on separate files. ")
 	}
 	b.WriteString("Use workers for two or more independent files, categories, pages, or audits; they can fetch docs and skills with web tools. Give each an exact output path. ")
 	b.WriteString("Use delegate for a single investigation. ")
@@ -465,7 +502,7 @@ func (o *Orchestrator) systemPrompt() string {
 	}
 	b.WriteString("Give each worker a complete objective, the context it cannot see from this conversation, and a concrete deliverable. ")
 	if o.cfg.FullWorkers {
-		b.WriteString("Workers are full-access and cannot delegate. They have every non-orchestration tool, including read/write/edit, bash, network, browser, and image generation, and run in isolated worktrees. Changes are reviewed and merged; no-change research still completes. ")
+		b.WriteString("Workers are read-only in the live workspace and cannot delegate. Set write on a task that must change files: it gets every tool in an isolated worktree, and its changes are reviewed and merged. ")
 	} else {
 		b.WriteString("Workers are read-only and cannot delegate. They have read, glob, grep, batch, websearch, webfetch, and bash for non-mutating " +
 			"commands (ls, which, grep, curl to stdout). They cannot create or modify files: do downloads and file writes yourself, or use delegate_write. ")
@@ -491,11 +528,6 @@ func (o *Orchestrator) systemPrompt() string {
 	b.WriteString("- Complete a step only when the deliverable exists and its checks pass.\n")
 	b.WriteString("- Record durable facts (paths, constraints, decisions, test results).\n")
 	b.WriteString("- If a worker fails, revise the plan instead of retrying blindly.\n")
-	if warning != "" {
-		b.WriteString("\nLedger warning: ")
-		b.WriteString(oneLine(warning, 500))
-		b.WriteString("\n")
-	}
 	return strings.TrimSpace(b.String())
 }
 

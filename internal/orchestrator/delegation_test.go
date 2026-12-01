@@ -200,7 +200,7 @@ func TestWriterReviewApprovesAndMerges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) || !strings.Contains(out, `"verdict": "approved"`) {
+	if !strings.Contains(out, `"merged":true`) || !strings.Contains(out, `"verdict":"approved"`) {
 		t.Fatalf("out = %s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "b.txt"))
@@ -226,7 +226,7 @@ func TestWriterReviewRequestsChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": false`) || !strings.Contains(out, "changes_requested") {
+	if !strings.Contains(out, `"merged":false`) || !strings.Contains(out, "changes_requested") {
 		t.Fatalf("out = %s", out)
 	}
 	if _, err := os.Stat(filepath.Join(repo, "b.txt")); err == nil {
@@ -253,7 +253,7 @@ func TestWriterChecksRunOnceWithWorktreePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) {
+	if !strings.Contains(out, `"merged":true`) {
 		t.Fatalf("out = %s", out)
 	}
 	data, err := os.ReadFile(countFile)
@@ -294,7 +294,7 @@ func TestWriterReviewAutoSkipsDocsOnlyPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) {
+	if !strings.Contains(out, `"merged":true`) {
 		t.Fatalf("out = %s", out)
 	}
 	if got := prov.calls("reviewer"); got != 0 {
@@ -622,7 +622,7 @@ func TestDelegateWriteMergesTwoWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(out, `"merged": true`) != 2 {
+	if strings.Count(out, `"merged":true`) != 2 {
 		t.Fatalf("expected two merges:\n%s", out)
 	}
 	for _, name := range []string{"a.txt", "b.txt"} {
@@ -875,7 +875,7 @@ func TestDelegateWriteRecordsFailedCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"status": "failed"`) {
+	if !strings.Contains(out, `"status":"failed"`) {
 		t.Fatalf("out = %s", out)
 	}
 	step := o.ledger.Find("w")
@@ -1035,7 +1035,7 @@ func TestRunPlanMergesNewFileWithRelativeCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) {
+	if !strings.Contains(out, `"merged":true`) {
 		t.Fatalf("out = %s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "b.txt"))
@@ -1070,12 +1070,12 @@ func TestFullAccessWorkerCanWriteAndMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := o.delegate(context.Background(), delegateArgs{
-		StepID: "s", Title: "Research and write", Objective: "write a note",
+		StepID: "s", Title: "Research and write", Objective: "write a note", Write: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"status": "completed"`) {
+	if !strings.Contains(out, `"status":"completed"`) {
 		t.Fatalf("out = %s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "worker-note.txt"))
@@ -1099,7 +1099,7 @@ func TestFullAccessWorkerWithoutChangesCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"status": "completed"`) {
+	if !strings.Contains(out, `"status":"completed"`) {
 		t.Fatalf("out = %s", out)
 	}
 	if step := o.ledger.Find("s"); step == nil || step.Status != StepCompleted {
@@ -1129,7 +1129,7 @@ func TestFullAccessWorkerCanUseNetworkAndWrite(t *testing.T) {
 	if _, err := o.updatePlan("goal", nil, []Step{{ID: "s", Title: "Fetch", Kind: StepScout, Status: StepInProgress}}); err != nil {
 		t.Fatal(err)
 	}
-	out, err := o.delegate(context.Background(), delegateArgs{StepID: "s", Title: "Fetch", Objective: "download the asset"})
+	out, err := o.delegate(context.Background(), delegateArgs{StepID: "s", Title: "Fetch", Objective: "download the asset", Write: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1139,7 +1139,7 @@ func TestFullAccessWorkerCanUseNetworkAndWrite(t *testing.T) {
 	}
 }
 
-func TestRunPlanFullAccessScoutCanWrite(t *testing.T) {
+func TestRunPlanScoutStepIsReadOnly(t *testing.T) {
 	prov := &reviewProvider{fn: func(kind string, call int) (*llm.Result, error) {
 		if kind != "scout" {
 			return nil, fmt.Errorf("unexpected %s", kind)
@@ -1160,12 +1160,9 @@ func TestRunPlanFullAccessScoutCanWrite(t *testing.T) {
 	if _, err := o.runPlan(context.Background(), runPlanArgs{}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(repo, "plan-note.txt"))
-	if err != nil || string(data) != "from a plan scout" {
-		t.Fatalf("plan-note.txt = %q err=%v", data, err)
-	}
-	if step := o.ledger.Find("s"); step == nil || step.Status != StepCompleted {
-		t.Fatalf("step = %+v", step)
+	// Scout steps research and report; changes belong to write steps.
+	if _, err := os.Stat(filepath.Join(repo, "plan-note.txt")); err == nil {
+		t.Fatal("a scout step must not change the workspace")
 	}
 }
 
@@ -1225,8 +1222,8 @@ func TestFullAccessWorkersRunInParallel(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := o.delegateMany(context.Background(), []delegateArgs{
-		{StepID: "a", Title: "A", Objective: "write a"},
-		{StepID: "b", Title: "B", Objective: "write b"},
+		{StepID: "a", Title: "A", Objective: "write a", Write: true},
+		{StepID: "b", Title: "B", Objective: "write b", Write: true},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1255,7 +1252,7 @@ func TestFullAccessWorkerFallsBackToMainWorkspace(t *testing.T) {
 	if _, err := o.updatePlan("goal", nil, []Step{{ID: "s", Title: "Write", Kind: StepScout, Status: StepInProgress}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := o.delegate(context.Background(), delegateArgs{StepID: "s", Title: "Write", Objective: "write"}); err != nil {
+	if _, err := o.delegate(context.Background(), delegateArgs{StepID: "s", Title: "Write", Objective: "write", Write: true}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(ag.Sess.Meta.Cwd, "main-note.txt"))
@@ -1402,7 +1399,7 @@ func TestResumeWriterMergesAfterAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(resumed, `"merged": true`) {
+	if !strings.Contains(resumed, `"merged":true`) {
 		t.Fatalf("resumed = %s", resumed)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "b.txt"))
@@ -1412,4 +1409,83 @@ func TestResumeWriterMergesAfterAnswer(t *testing.T) {
 	if step := o.ledger.Find("s"); step == nil || step.Status != StepCompleted {
 		t.Fatalf("step after resume = %+v", step)
 	}
+}
+
+// A delegated task without write runs read-only in the live workspace: no
+// git worktree is created, so it starts at once and sees uncommitted work,
+// and it cannot change files.
+func TestDelegateDefaultsToReadOnlyInLiveWorkspace(t *testing.T) {
+	prov := &reviewProvider{fn: func(kind string, call int) (*llm.Result, error) {
+		switch call {
+		case 1:
+			return toolCall("w", "write", map[string]any{"path": "should-not-exist.txt", "content": "x"}), nil
+		case 2:
+			return toolCall("r", "submit_report", map[string]any{"status": "completed", "summary": "looked around"}), nil
+		default:
+			return &llm.Result{Content: "done"}, nil
+		}
+	}}
+	o, repo := reviewRepo(t, prov, Config{FullWorkers: true, ReviewWriters: boolPtr(false)})
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\nuncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := o.delegate(context.Background(), delegateArgs{Title: "Survey", Objective: "find where a is used"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "tracked changes") || !strings.Contains(out, `"status":"completed"`) {
+		t.Fatalf("a read-only task must run on a dirty workspace: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "should-not-exist.txt")); err == nil {
+		t.Fatal("a read-only worker changed the workspace")
+	}
+	if wt := runGitOut(t, repo, "worktree", "list"); strings.Count(strings.TrimSpace(wt), "\n") != 0 {
+		t.Fatalf("a read-only task must not create a worktree:\n%s", wt)
+	}
+}
+
+// A write task on a workspace with uncommitted changes branches from that
+// state and merges back without disturbing the user's work.
+func TestWriteTaskOnUncommittedWorkspace(t *testing.T) {
+	prov := &reviewProvider{fn: func(kind string, call int) (*llm.Result, error) {
+		switch call {
+		case 1:
+			return toolCall("w", "write", map[string]any{"path": "b.txt", "content": "from writer"}), nil
+		case 2:
+			return toolCall("r", "submit_report", map[string]any{
+				"status": "completed", "summary": "wrote b",
+				"changes": []map[string]string{{"path": "b.txt"}},
+			}), nil
+		default:
+			return &llm.Result{Content: "done"}, nil
+		}
+	}}
+	o, repo := reviewRepo(t, prov, Config{FullWorkers: true, ReviewWriters: boolPtr(false)})
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\nuser edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := o.delegate(context.Background(), delegateArgs{Title: "Write b", Objective: "create b.txt", Write: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(repo, "b.txt")); err != nil || string(data) != "from writer" {
+		t.Fatalf("writer change not merged: %q %v\n%s", data, err, out)
+	}
+	if data, _ := os.ReadFile(filepath.Join(repo, "a.txt")); string(data) != "one\nuser edit\n" {
+		t.Fatalf("user's uncommitted edit changed: %q", data)
+	}
+	if staged := strings.TrimSpace(runGitOut(t, repo, "diff", "--cached", "--name-only")); staged != "" {
+		t.Fatalf("merge left files staged: %q", staged)
+	}
+}
+
+func runGitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
 }

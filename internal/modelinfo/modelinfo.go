@@ -107,21 +107,95 @@ func Ensure(ctx context.Context) {
 	Refresh(ctx)
 }
 
+// EnsureInBackground is Ensure for startup paths that must not wait on the
+// network. A stale cache is used as it is and refreshed in the background;
+// only a machine with no cache at all waits (bounded by ctx), because every
+// model's limits would otherwise be unknown for the whole first session. A
+// failed refresh is not retried for retryAfter.
+func EnsureInBackground(ctx context.Context) {
+	Load()
+	if fresh() {
+		return
+	}
+	if !cached() {
+		if recentlyFailed() {
+			return
+		}
+		if !refresh(ctx) {
+			markFailed()
+		}
+		return
+	}
+	background.Add(1)
+	go func() {
+		defer background.Done()
+		bg, cancel := context.WithTimeout(context.Background(), backgroundTimeout)
+		defer cancel()
+		if !refresh(bg) {
+			deferRetry()
+		}
+	}()
+}
+
+// background tracks the refresh EnsureInBackground starts, so tests can wait
+// for it before restoring package state.
+var background sync.WaitGroup
+
+const (
+	retryAfter        = time.Hour
+	backgroundTimeout = 20 * time.Second
+)
+
+func cached() bool {
+	_, err := os.Stat(cacheFile)
+	return err == nil
+}
+
+// deferRetry ages the cache file so fresh() holds for retryAfter, keeping an
+// offline machine from trying the download on every launch.
+func deferRetry() {
+	if !cached() {
+		return
+	}
+	t := time.Now().Add(retryAfter - maxAge)
+	_ = os.Chtimes(cacheFile, t, t)
+}
+
+// failMarker records a failed first download, so a machine that is offline
+// with no cache does not wait on the network at every launch.
+func failMarker() string { return cacheFile + ".failed" }
+
+func recentlyFailed() bool {
+	info, err := os.Stat(failMarker())
+	return err == nil && time.Since(info.ModTime()) < retryAfter
+}
+
+func markFailed() {
+	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err == nil {
+		_ = os.WriteFile(failMarker(), nil, 0o644)
+	}
+}
+
 // Refresh downloads the catalogue and replaces the in-memory copy and the
 // on-disk cache. Errors are deliberately ignored by callers: capability
 // detection degrades to the built-in heuristics when the catalogue is not
 // available.
 func Refresh(ctx context.Context) {
+	refresh(ctx)
+}
+
+func refresh(ctx context.Context) bool {
 	data, err := fetch(ctx)
 	if err != nil {
-		return
+		return false
 	}
 	c, err := parse(data)
 	if err != nil {
-		return
+		return false
 	}
 	set(c)
 	writeCache(data)
+	return true
 }
 
 // Lookup returns the catalogue entry for provider/model. The second result

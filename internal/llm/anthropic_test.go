@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -110,5 +111,47 @@ func TestAnthropicListModels(t *testing.T) {
 	}
 	if len(models) != 2 || models[0] != "claude-a" {
 		t.Fatalf("models = %v", models)
+	}
+}
+
+func TestAnthropicCachesConversationHistory(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	req := Request{
+		Model:  "claude-test",
+		System: "system",
+		Tools:  []Tool{{Name: "read", Schema: map[string]any{"type": "object"}}},
+		Messages: []Message{
+			{Role: "user", Content: "fix the bug"},
+			{Role: "assistant", ToolCalls: []ToolCall{{ID: "t1", Name: "read", Arguments: `{}`}}},
+			{Role: "tool", ToolCallID: "t1", Content: "file contents"},
+			{Role: "user", Content: "[Task state]\n- step 1"},
+		},
+	}
+	if _, err := newAnthropic("anthropic", srv.URL, "k").Chat(context.Background(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs := body["messages"].([]any)
+	marked := func(i int) bool {
+		blocks := msgs[i].(map[string]any)["content"].([]any)
+		_, ok := blocks[len(blocks)-1].(map[string]any)["cache_control"]
+		return ok
+	}
+	if !marked(len(msgs)-1) || !marked(len(msgs)-2) {
+		t.Fatalf("the last two messages must carry cache breakpoints: %v", msgs)
+	}
+	if marked(0) || marked(1) {
+		t.Fatal("only the last two messages are marked")
+	}
+	// System + last tool + two history marks: the API allows at most four.
+	raw, _ := json.Marshal(body)
+	if n := strings.Count(string(raw), `"cache_control"`); n != 4 {
+		t.Fatalf("cache breakpoints = %d, want 4", n)
 	}
 }

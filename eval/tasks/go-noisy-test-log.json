@@ -1,0 +1,19 @@
+{
+  "id": "go-noisy-test-log",
+  "name": "Fix a bug behind thousands of log lines",
+  "prompt": "The test suite fails. Find and fix the bug in the source with the smallest correct change, then run `go test ./...` to verify. Do not modify the tests.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n",
+    "parse.go": "package fixture\n\nimport \"strings\"\n\n// ParseKV parses \"k=v;k2=v2\" into a map. Values may contain '='.\nfunc ParseKV(s string) map[string]string {\n\tout := map[string]string{}\n\tfor _, part := range strings.Split(s, \";\") {\n\t\tif part == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tkv := strings.Split(part, \"=\")\n\t\tout[kv[0]] = kv[len(kv)-1]\n\t}\n\treturn out\n}\n",
+    "parse_test.go": "package fixture\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestParseKV(t *testing.T) {\n\tfor i := 0; i < 4000; i++ {\n\t\tt.Log(fmt.Sprintf(\"trace %04d: warming parser cache shard=%d state=ok detail=%s\", i, i%17, \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"))\n\t}\n\tgot := ParseKV(\"a=1;token=abc=def;b=2\")\n\tif got[\"a\"] != \"1\" || got[\"b\"] != \"2\" || got[\"token\"] != \"abc=def\" {\n\t\tt.Fatalf(\"ParseKV = %v\", got)\n\t}\n}\n"
+  },
+  "check": [
+    "go test ./..."
+  ],
+  "tags": [
+    "go",
+    "bugfix",
+    "noisy-output"
+  ],
+  "timeout_seconds": 420
+}

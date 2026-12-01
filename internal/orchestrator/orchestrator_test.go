@@ -166,8 +166,8 @@ func TestUpdatePlanPreservesReports(t *testing.T) {
 	if o.ledger.Steps[0].Report == nil || o.ledger.Steps[0].Report.Summary != "found it" {
 		t.Fatalf("report not preserved: %+v", o.ledger.Steps[0])
 	}
-	if !strings.Contains(o.systemPrompt(), "found it") {
-		t.Fatalf("prompt missing report: %s", o.systemPrompt())
+	if !strings.Contains(o.stateNote(), "found it") {
+		t.Fatalf("state note missing report: %s", o.stateNote())
 	}
 
 	bad := []Step{{ID: "s1", Title: "Survey", Status: StepPending, DependsOn: []string{"nope"}}}
@@ -528,7 +528,7 @@ func TestWriterMergesCheckGatedPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"merged": true`) {
+	if !strings.Contains(out, `"merged":true`) {
 		t.Fatalf("output = %s", out)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "b.txt"))
@@ -588,7 +588,7 @@ func TestPlanWithIndependentStepsNudgesAFleet(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	p := o.systemPrompt()
+	p := o.stateNote()
 	if !strings.Contains(p, "independent steps") {
 		t.Errorf("the prompt should point at the independent steps:\n%s", p)
 	}
@@ -600,7 +600,7 @@ func TestPlanWithIndependentStepsNudgesAFleet(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(o2.systemPrompt(), "independent steps") {
+	if strings.Contains(o2.stateNote(), "independent steps") {
 		t.Error("dependent steps should not trigger the fleet nudge")
 	}
 }
@@ -609,5 +609,28 @@ func TestFullAccessOrchestrationPromptStaysShort(t *testing.T) {
 	o := &Orchestrator{ledger: &Ledger{Goal: "g"}, cfg: Config{FullWorkers: true}}
 	if n := len(o.systemPrompt()); n > 2200 {
 		t.Errorf("the full-access orchestration prompt is %d characters, want under 2200", n)
+	}
+}
+
+func TestSystemPromptIsStableAcrossPlanUpdates(t *testing.T) {
+	o := &Orchestrator{ledger: &Ledger{}, cfg: Config{ParallelAgents: true}}
+	before := o.systemPrompt()
+	if _, err := o.updatePlan("ship it", []string{"uses go"}, []Step{
+		{ID: "a", Title: "A", Status: StepInProgress},
+		{ID: "b", Title: "B", Status: StepPending},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if after := o.systemPrompt(); after != before {
+		t.Fatalf("the system prompt changed with the plan, which invalidates the prompt cache:\n%s\n---\n%s", before, after)
+	}
+	note := o.stateNote()
+	for _, want := range []string{"ship it", "uses go", "A", "independent steps"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("state note missing %q:\n%s", want, note)
+		}
+	}
+	if (&Orchestrator{ledger: &Ledger{}}).stateNote() != "" {
+		t.Error("an empty ledger adds no state note")
 	}
 }

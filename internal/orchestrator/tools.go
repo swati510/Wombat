@@ -141,15 +141,19 @@ type delegateArgs struct {
 	// Agent routes the task to one of the selected custom agents instead of
 	// a generic worker.
 	Agent string `json:"agent,omitempty"`
+	// Write asks for a worker that may change files. Without it the worker
+	// is read-only and runs in the live workspace, which is cheaper, starts
+	// at once and sees uncommitted changes.
+	Write bool `json:"write,omitempty"`
 }
 
 func (t *delegateTool) Name() string  { return "delegate" }
 func (t *delegateTool) Class() string { return "delegate" }
 func (t *delegateTool) Description() string {
 	return "Delegate one self-contained task to a fresh worker with its own context. " +
-		"Use when exploration would flood your context. For two or more independent angles, use delegate_many - that is " +
-		"the default for multi-step work. Do the work directly when it is small. " +
-		"Workers are full-access by default: they can read, write, edit, run commands, use the network, and use every non-orchestration tool in an isolated worktree; changes are reviewed and merged. They cannot delegate further. " +
+		"Use when exploration would flood your context. For two or more independent angles, use delegate_many. " +
+		"Do the work directly when it is small. " +
+		"Workers are read-only unless write is true: they read, search, run non-mutating commands and use the network in the live workspace, so they see uncommitted changes. With write, the worker gets every non-orchestration tool in an isolated git worktree and its changes are checked, reviewed and merged. Workers cannot delegate further. " +
 		"Set agent to a selected custom agent id to run the task with that specialist instead. Returns a structured JSON report with evidence and usage."
 }
 func (t *delegateTool) Schema() map[string]any {
@@ -162,9 +166,10 @@ func (t *delegateTool) Schema() map[string]any {
 			"context":     map[string]any{"type": "string", "description": "everything the worker needs that it cannot infer from the repo: paths, hypotheses, constraints, prior findings"},
 			"role":        map[string]any{"type": "string", "description": "optional role, e.g. explorer or test-surveyor"},
 			"deliverable": map[string]any{"type": "string", "description": "exact output expected, including which claims need evidence"},
-			"files":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional repo-relative file ownership; omit to let a full-access worker edit anywhere in its worktree"},
+			"files":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional repo-relative file ownership for a write task; omit to let it edit anywhere in its worktree"},
 			"max_steps":   map[string]any{"type": "integer", "description": "optional worker step budget (default from config, max 100)"},
 			"agent":       map[string]any{"type": "string", "description": t.o.delegateAgentDescription()},
+			"write":       map[string]any{"type": "boolean", "description": "true only when this task must change files: it then runs in its own git worktree and its changes are checked, reviewed and merged. Leave false for reading, searching, research and analysis, which run read-only in the live workspace"},
 		},
 		"required": []string{"title", "objective"},
 	}
@@ -187,12 +192,12 @@ type delegateManyArgs struct {
 func (t *delegateManyTool) Name() string  { return "delegate_many" }
 func (t *delegateManyTool) Class() string { return "delegate" }
 func (t *delegateManyTool) Description() string {
-	return "Run two to six full-access workers, each with its own context, session, and isolated worktree. " +
-		"USE THIS BY DEFAULT: for any task with more than two steps, for research, for comparison, or for anything that " +
-		"spans several parts of the codebase, dispatch a fleet with one call instead of exploring one thread at " +
-		"a time. Give each worker a distinct angle and a self-contained brief. Add id and depends_on to build a DAG: " +
+	return "Run two to six workers at once, each with its own context and session. " +
+		"Use this for research, comparisons, audits, and anything that spans several parts of the codebase: " +
+		"dispatch a fleet with one call instead of exploring one thread at a time. Make small edits yourself. " +
+		"Give each worker a distinct angle and a self-contained brief. Add id and depends_on to build a DAG: " +
 		"a dependent worker starts after its upstream tasks and receives their reports in its context. " +
-		"Workers can read, write, edit, run commands, use the network, and use every non-orchestration tool; changes are reviewed and merged, and tasks with no changes still complete. Returns one structured JSON report per worker plus total usage; reconcile conflicting reports yourself."
+		"Workers are read-only in the live workspace unless a task sets write, which gives it an isolated worktree whose changes are checked, reviewed and merged. Returns one structured JSON report per worker plus total usage; reconcile conflicting reports yourself."
 }
 func (t *delegateManyTool) Schema() map[string]any {
 	taskSchema := map[string]any{
@@ -209,6 +214,7 @@ func (t *delegateManyTool) Schema() map[string]any {
 			"files":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional repo-relative ownership, for workers that may write"},
 			"max_steps":   map[string]any{"type": "integer", "description": "optional worker step budget (default from config, max 100)"},
 			"agent":       map[string]any{"type": "string", "description": t.o.delegateAgentDescription()},
+			"write":       map[string]any{"type": "boolean", "description": "true only when this task must change files: it then runs in its own git worktree and its changes are checked, reviewed and merged. Leave false for reading, searching, research and analysis, which run read-only in the live workspace"},
 		},
 		"required": []string{"title", "objective"},
 	}
@@ -244,8 +250,10 @@ func (o *Orchestrator) delegateAgentDescription() string {
 	return desc
 }
 
+// jsonMarshalIndent encodes a tool result. Results stay in the conversation
+// and are re-sent every step, so they are compact rather than indented.
 func jsonMarshalIndent(v any) (string, error) {
-	raw, err := json.MarshalIndent(v, "", "  ")
+	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
@@ -258,7 +266,7 @@ type delegateResult struct {
 	Usage         ReportUsage   `json:"usage"`
 	WorkerSession string        `json:"worker_session,omitempty"`
 	Worktree      string        `json:"worktree,omitempty"`
-	Ledger        LedgerView    `json:"ledger"`
+	Ledger        LedgerView    `json:"-"` // shown in the task state note; repeating it in every result only adds tokens
 	Merged        bool          `json:"merged,omitempty"`
 	Warning       string        `json:"warning,omitempty"`
 }
@@ -266,7 +274,7 @@ type delegateResult struct {
 type fleetResult struct {
 	Tasks   []delegateOutcome `json:"tasks"`
 	Usage   ReportUsage       `json:"usage"`
-	Ledger  LedgerView        `json:"ledger"`
+	Ledger  LedgerView        `json:"-"` // shown in the task state note; repeating it in every result only adds tokens
 	Warning string            `json:"warning,omitempty"`
 }
 

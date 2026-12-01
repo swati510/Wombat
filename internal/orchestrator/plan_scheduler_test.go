@@ -272,7 +272,7 @@ func TestRunPlanBackgroundCanBeJoined(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"status": "running"`) {
+	if !strings.Contains(out, `"status":"running"`) {
 		t.Fatalf("background start = %s", out)
 	}
 	select {
@@ -291,7 +291,7 @@ func TestRunPlanBackgroundCanBeJoined(t *testing.T) {
 	close(p.release)
 	select {
 	case res := <-joined:
-		if !strings.Contains(res, `"status": "completed"`) {
+		if !strings.Contains(res, `"status":"completed"`) {
 			t.Fatalf("joined result = %s", res)
 		}
 	case <-time.After(3 * time.Second):
@@ -352,7 +352,7 @@ func TestRunPlanCancelLeavesStepsPendingForResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"status": "cancelled"`) {
+	if !strings.Contains(out, `"status":"cancelled"`) {
 		t.Fatalf("cancel result = %s", out)
 	}
 	if step := o.ledger.Find("a"); step == nil || step.Status != StepPending {
@@ -365,7 +365,7 @@ func TestRunPlanCancelLeavesStepsPendingForResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(resumed, `"status": "completed"`) {
+	if !strings.Contains(resumed, `"status":"completed"`) {
 		t.Fatalf("resumed = %s", resumed)
 	}
 	for _, id := range []string{"a", "b"} {

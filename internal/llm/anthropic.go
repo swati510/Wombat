@@ -81,6 +81,28 @@ func (a *anthropic) mapMessages(req Request) ([]map[string]any, error) {
 	return out, nil
 }
 
+// historyCacheMarks is how many trailing messages get a cache breakpoint. The
+// API allows four; the system prompt and the tool list use the other two.
+const historyCacheMarks = 2
+
+// markHistoryCache puts a cache breakpoint on the last block of each of the
+// final historyCacheMarks messages, so the next request reads the whole
+// conversation so far from cache instead of only the system prompt and
+// tools. Two marks are used because the agent may append a short per-step
+// note as the final message: that one changes every step, and the mark on
+// the message before it is the one the next request reuses.
+func markHistoryCache(msgs []map[string]any) {
+	marked := 0
+	for i := len(msgs) - 1; i >= 0 && marked < historyCacheMarks; i-- {
+		blocks, ok := msgs[i]["content"].([]map[string]any)
+		if !ok || len(blocks) == 0 {
+			continue
+		}
+		blocks[len(blocks)-1]["cache_control"] = map[string]string{"type": "ephemeral"}
+		marked++
+	}
+}
+
 func anthropicUserBlocks(m Message) ([]map[string]any, error) {
 	text := m.Content
 	var blocks []map[string]any
@@ -184,17 +206,14 @@ func (a *anthropic) Chat(ctx context.Context, req Request, onDelta func(string))
 	if maxTokens <= 0 {
 		maxTokens = 8192
 	}
+	markHistoryCache(msgs)
 	body := map[string]any{
 		"model":      req.Model,
 		"max_tokens": maxTokens,
 		"messages":   msgs,
 		"stream":     true,
 	}
-	if budget, ok := thinkingBudget(req.Reasoning, maxTokens); ok {
-		if allowed, known := catalogueReasoning(a.name, req.Model); !known || allowed {
-			body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-		}
-	}
+	applyThinking(body, a.name, req.Model, req.Reasoning, maxTokens)
 	if req.System != "" {
 		body["system"] = []map[string]any{{
 			"type":          "text",

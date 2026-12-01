@@ -25,6 +25,10 @@ type Message struct {
 	ToolCalls      []ToolCall        `json:"tool_calls,omitempty"`
 	ToolCallID     string            `json:"tool_call_id,omitempty"`
 	Name           string            `json:"name,omitempty"`
+	// StateNote marks a per-step note the agent adds after the conversation.
+	// It is rebuilt on every request and never stored, so providers may place
+	// it wherever it disturbs their prompt cache least.
+	StateNote bool `json:"-"`
 }
 
 type Tool struct {
