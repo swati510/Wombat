@@ -268,3 +268,17 @@ func TestEnsureInBackgroundWaitsWithoutAnyCache(t *testing.T) {
 		t.Fatal("first run must load the catalogue before returning")
 	}
 }
+
+func TestEnsureInBackgroundOfflineFirstRunWaitsOnce(t *testing.T) {
+	var calls int32
+	useServer(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		http.Error(w, "offline", http.StatusBadGateway)
+	}, filepath.Join(t.TempDir(), "models-dev.json"))
+	set(nil)
+	EnsureInBackground(context.Background())
+	EnsureInBackground(context.Background())
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("offline first run tried the download %d times, want 1", n)
+	}
+}

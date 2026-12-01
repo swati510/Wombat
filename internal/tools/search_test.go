@@ -245,6 +245,8 @@ func TestSimpleIgnoreRules(t *testing.T) {
 		{"sub/top.txt", false, false}, // anchored
 		{"src/inner", true, false},    // inner slash: unsupported, never over-ignore
 		{"main.go", false, false},
+		{"keep.log", false, false},     // "!keep.log" un-ignores it
+		{"sub/keep.log", false, false}, // negation applies at any depth
 	}
 	for _, c := range cases {
 		if got := ig.ignored(c.rel, c.isDir); got != c.want {
@@ -253,5 +255,14 @@ func TestSimpleIgnoreRules(t *testing.T) {
 	}
 	if (*simpleIgnore)(nil).ignored("x", false) {
 		t.Error("nil ignore must not ignore")
+	}
+	// A negation this parser cannot read switches the fallback filter off
+	// rather than hide something git would show.
+	if parseSimpleIgnore("*.log\n!logs/keep.log\n") != nil {
+		t.Error("an unreadable negation must disable the filter")
+	}
+	// The last matching line wins, as in git.
+	if !parseSimpleIgnore("!a.log\n*.log\n").ignored("a.log", false) {
+		t.Error("a later rule overrides an earlier negation")
 	}
 }

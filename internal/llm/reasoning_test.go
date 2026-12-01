@@ -3,6 +3,8 @@ package llm
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/ramsterr/Wombat/internal/modelinfo"
 )
 
 func TestTrimStaleReasoning(t *testing.T) {
@@ -72,20 +74,24 @@ func TestThinkingBudget(t *testing.T) {
 
 func TestAdaptiveThinkingModel(t *testing.T) {
 	cases := map[string]bool{
-		"claude-sonnet-5-5":          true,
-		"claude-sonnet-5.5":          true,
-		"claude-opus-5-5":            true,
-		"claude-haiku-5-5":           true,
-		"claude-opus-4-6":            true,
-		"claude-sonnet-4.6":          true,
-		"claude-opus-5":              true,
-		"claude-fable-5-2":           true,
-		"claude-haiku-4-5":           false,
-		"claude-haiku-4.5":           false,
-		"claude-sonnet-4-5-20250929": false,
-		"claude-3-5-sonnet-20241022": false,
-		"claude-opus-4":              false,
-		"minimax-m3":                 false,
+		"claude-sonnet-5-5":                      true,
+		"claude-sonnet-5.5":                      true,
+		"claude-opus-5-5":                        true,
+		"claude-haiku-5-5":                       true,
+		"claude-opus-4-6":                        true,
+		"claude-sonnet-4.6":                      true,
+		"claude-opus-5":                          true,
+		"claude-fable-5-2":                       true,
+		"claude-haiku-4-5":                       false,
+		"claude-haiku-4.5":                       false,
+		"claude-sonnet-4-5-20250929":             false,
+		"claude-3-5-sonnet-20241022":             false,
+		"claude-opus-4":                          false,
+		"minimax-m3":                             false,
+		"anthropic/claude-opus-4.6":              true,
+		"anthropic.claude-sonnet-4-6":            true,
+		"us.anthropic.claude-opus-4-7-v1:0":      true,
+		"openrouter/anthropic/claude-3-5-sonnet": false,
 	}
 	for model, want := range cases {
 		if got := adaptiveThinkingModel(model); got != want {
@@ -121,5 +127,28 @@ func TestApplyThinking(t *testing.T) {
 	applyThinking(body, "test", "claude-sonnet-5.5", "", 8192)
 	if len(body) != 0 {
 		t.Fatalf("no level must send nothing: %v", body)
+	}
+}
+
+func TestApplyThinkingStaysWithinOutputLimit(t *testing.T) {
+	lookup := func(provider, model string) (modelinfo.Info, bool) {
+		return modelinfo.Info{Output: 32000, Reasoning: true}, true
+	}
+	old := catalogueLookup
+	catalogueLookup = lookup
+	t.Cleanup(func() { catalogueLookup = old })
+
+	body := map[string]any{}
+	applyThinking(body, "anthropic", "claude-opus-4-1", "high", 8192)
+	th := body["thinking"].(map[string]any)
+	total := body["max_tokens"].(int)
+	if total > 32000 || th["budget_tokens"].(int) >= total || th["budget_tokens"].(int) < 1024 {
+		t.Fatalf("budget %v / max_tokens %d must fit the 32,000 output limit", th["budget_tokens"], total)
+	}
+
+	body = map[string]any{}
+	applyThinking(body, "opencode", "claude-opus-4-1", "low", 32000)
+	if th, ok := body["thinking"].(map[string]any); ok && body["max_tokens"].(int) > 32000 {
+		t.Fatalf("over the limit: %v %v", th, body["max_tokens"])
 	}
 }

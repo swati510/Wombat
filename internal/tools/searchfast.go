@@ -72,7 +72,9 @@ func rgGrep(ctx context.Context, root, pattern string, includeRe *regexp.Regexp,
 	if bin == "" {
 		return nil, false, false
 	}
-	args := append(rgBaseArgs(), "--null", "--no-heading", "--line-number", "--with-filename",
+	// --sort path keeps results in a stable order, so a capped search returns
+	// the same first matches every time, like the built-in walk.
+	args := append(rgBaseArgs(), "--sort", "path", "--null", "--no-heading", "--line-number", "--with-filename",
 		"--max-filesize", strconv.Itoa(grepMaxFile), "--max-columns", "1000", "--max-columns-preview",
 		"-e", pattern, "--", ".")
 	runCtx, cancel := context.WithCancel(ctx)
@@ -155,7 +157,7 @@ func parseRgLine(line string) (grepHit, bool) {
 	if err != nil {
 		return grepHit{}, false
 	}
-	rel := filepath.ToSlash(strings.TrimPrefix(line[:i], "./"))
+	rel := strings.TrimPrefix(filepath.ToSlash(line[:i]), "./")
 	return grepHit{rel: rel, line: n, text: hitText(rest[j+1:])}, true
 }
 
@@ -183,7 +185,7 @@ func rgGlob(ctx context.Context, root, pattern string, re *regexp.Regexp) ([]str
 		if len(line) == 0 {
 			continue
 		}
-		rel := filepath.ToSlash(strings.TrimPrefix(string(line), "./"))
+		rel := strings.TrimPrefix(filepath.ToSlash(string(line)), "./")
 		if matchPath(re, pattern, rel) {
 			matches = append(matches, rel)
 		}
@@ -295,11 +297,14 @@ type ignoreRule struct {
 	re       *regexp.Regexp // glob over the base name
 	dirOnly  bool
 	anchored bool // pattern had a leading slash: only top-level entries
+	negate   bool // "!pattern": un-ignores what an earlier rule ignored
 }
 
 // simpleIgnore understands the common subset of .gitignore: directory names,
-// file names, *.ext style globs and /anchored single names. Negations and
-// patterns with inner slashes are ignored (never over-ignore).
+// file names, *.ext style globs, /anchored single names and "!" negations of
+// those, with git's rule that the last matching line wins. Patterns with inner
+// slashes are skipped, and a negation it cannot read disables the whole file,
+// so it never hides a file git would show.
 type simpleIgnore struct{ rules []ignoreRule }
 
 func loadSimpleIgnore(root string) *simpleIgnore {
@@ -314,10 +319,14 @@ func parseSimpleIgnore(text string) *simpleIgnore {
 	ig := &simpleIgnore{}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, " \t\r")
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		rule := ignoreRule{}
+		if strings.HasPrefix(line, "!") {
+			rule.negate = true
+			line = line[1:]
+		}
 		if strings.HasSuffix(line, "/") {
 			rule.dirOnly = true
 			line = strings.TrimRight(line, "/")
@@ -327,11 +336,17 @@ func parseSimpleIgnore(text string) *simpleIgnore {
 			line = line[1:]
 		}
 		if line == "" || strings.Contains(line, "/") || strings.Contains(line, "[") || strings.Contains(line, "\\") {
+			if rule.negate {
+				return nil
+			}
 			continue
 		}
 		if strings.ContainsAny(line, "*?") {
 			re, err := globToRegexp(line)
 			if err != nil {
+				if rule.negate {
+					return nil
+				}
 				continue
 			}
 			rule.re = re
@@ -355,6 +370,7 @@ func (ig *simpleIgnore) ignored(rel string, isDir bool) bool {
 	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
 		base, topLevel = rel[i+1:], false
 	}
+	ignored := false
 	for _, r := range ig.rules {
 		if r.dirOnly && !isDir {
 			continue
@@ -363,8 +379,8 @@ func (ig *simpleIgnore) ignored(rel string, isDir bool) bool {
 			continue
 		}
 		if r.re != nil && r.re.MatchString(base) || r.re == nil && r.name == base {
-			return true
+			ignored = !r.negate
 		}
 	}
-	return false
+	return ignored
 }

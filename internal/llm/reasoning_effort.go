@@ -77,10 +77,37 @@ func applyThinking(body map[string]any, provider, model, level string, maxTokens
 		body["output_config"] = map[string]any{"effort": effort}
 		return
 	}
-	if budget, total, ok := thinkingBudget(level, maxTokens); ok {
-		body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-		body["max_tokens"] = total
+	budget, total, ok := thinkingBudget(level, maxTokens)
+	if !ok {
+		return
 	}
+	// Stay within the model's output limit when the catalogue knows it,
+	// keeping at least 1,024 tokens of answer room; drop thinking rather than
+	// send a request the API would reject.
+	if info, known := catalogueLookup(provider, model); known && info.Output > 0 && total > info.Output {
+		total = info.Output
+		if budget > total-1024 {
+			budget = total - 1024
+		}
+		if budget < 1024 {
+			return
+		}
+	}
+	body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+	body["max_tokens"] = total
+}
+
+// bareClaudeID strips gateway and cloud prefixes such as "anthropic/",
+// "anthropic." or "us.anthropic." so the version can be read.
+func bareClaudeID(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndexByte(m, '/'); i >= 0 {
+		m = m[i+1:]
+	}
+	if i := strings.Index(m, "claude-"); i > 0 && m[i-1] == '.' {
+		m = m[i:]
+	}
+	return m
 }
 
 var claudeVersion = regexp.MustCompile(`^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d{1,2}))?(?:[-@.]|$)`)
@@ -91,7 +118,7 @@ var claudeVersion = regexp.MustCompile(`^claude-(opus|sonnet|haiku|fable|mythos)
 // (claude-sonnet-5.5). Dated ids such as claude-sonnet-4-5-20250929 read as
 // 4.5; old ids that put the version first (claude-3-5-sonnet) are older.
 func adaptiveThinkingModel(model string) bool {
-	m := claudeVersion.FindStringSubmatch(strings.ToLower(strings.TrimSpace(model)))
+	m := claudeVersion.FindStringSubmatch(bareClaudeID(model))
 	if m == nil {
 		return false
 	}

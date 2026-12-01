@@ -116,8 +116,11 @@ func EnsureInBackground(ctx context.Context) {
 		return
 	}
 	if !cached() {
+		if recentlyFailed() {
+			return
+		}
 		if !refresh(ctx) {
-			deferRetry()
+			markFailed()
 		}
 		return
 	}
@@ -154,6 +157,21 @@ func deferRetry() {
 	}
 	t := time.Now().Add(retryAfter - maxAge)
 	_ = os.Chtimes(cacheFile, t, t)
+}
+
+// failMarker records a failed first download, so a machine that is offline
+// with no cache does not wait on the network at every launch.
+func failMarker() string { return cacheFile + ".failed" }
+
+func recentlyFailed() bool {
+	info, err := os.Stat(failMarker())
+	return err == nil && time.Since(info.ModTime()) < retryAfter
+}
+
+func markFailed() {
+	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err == nil {
+		_ = os.WriteFile(failMarker(), nil, 0o644)
+	}
 }
 
 // Refresh downloads the catalogue and replaces the in-memory copy and the
