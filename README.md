@@ -481,20 +481,30 @@ new terminal or a different working directory.
 
 ### GitHub Copilot
 
-With a Copilot subscription, choose `copilot` in `wombat setup` (or
-`wombat config set provider copilot`). No key to paste: Wombat uses
-`$COPILOT_GITHUB_TOKEN`, `$GH_TOKEN` or `$GITHUB_TOKEN` if set, and otherwise
-the token your GitHub CLI is logged in with (`gh auth token`). Each model is
-routed to the endpoint Copilot lists for it — Anthropic messages for Claude,
-the Responses API for GPT and Grok, chat completions for the rest — so
-`wombat models copilot` lists what your plan offers and any of them works:
+Anyone with a GitHub Copilot plan (Free, Pro, Pro+, Business or Enterprise)
+can use it as the model provider:
 
 ```sh
+wombat login copilot          # opens GitHub's device sign-in, saves the token
+wombat models copilot         # models your plan offers
 wombat run -p copilot -m claude-sonnet-5.5 "explain this repo"
 ```
 
-Business and Enterprise seats served from another host can set
-`providers.copilot.base_url`.
+`wombat setup` and `/provider` in the chat run the same sign-in. If you are
+already signed in elsewhere, Wombat picks that up instead, in this order:
+`$COPILOT_GITHUB_TOKEN`, a Copilot editor plugin's sign-in (VS Code,
+JetBrains, Vim/Neovim), `$GH_TOKEN`, `$GITHUB_TOKEN`, then the GitHub CLI
+(`gh auth token`).
+
+Tokens from the Copilot sign-in are exchanged for short-lived Copilot tokens
+and refreshed automatically. The API host comes from your account, so
+Business and Enterprise seats reach their own endpoint without
+configuration. Each model is sent to the protocol Copilot lists for it:
+Anthropic messages for Claude, the Responses API for GPT and Grok, and chat
+completions for the rest.
+
+For a GHE.com tenant, sign in with `wombat login copilot --host acme.ghe.com`.
+`providers.copilot.base_url` pins a specific API host if you need one.
 
 ## Troubleshooting
 

@@ -3,6 +3,8 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -10,41 +12,91 @@ import (
 	"time"
 )
 
-// copilot talks to the GitHub Copilot API with a GitHub OAuth token (the one
-// `gh auth token` prints, or a fine-grained token with Copilot access). The
-// gateway serves each model on its own protocol: Anthropic messages for
+// copilot talks to the GitHub Copilot API for any Copilot subscriber. It
+// starts from a GitHub OAuth token (from `wombat login copilot`, a Copilot
+// editor plugin, the GitHub CLI, or an environment variable) and turns it into
+// a session: tokens issued to Copilot apps are exchanged for short-lived
+// Copilot tokens and refreshed before they expire; other tokens are sent as
+// they are. Either way the API host comes from the account, so Business and
+// Enterprise seats reach their own endpoint.
+//
+// The gateway serves each model on its own protocol: Anthropic messages for
 // Claude, the Responses API for GPT and Grok, chat completions for the rest.
 // The /models listing names each model's endpoints, so routing follows it and
 // only guesses by model family when the listing is unavailable.
 type copilot struct {
-	name string
-	base string
-	key  string
-	http *http.Client
+	name      string
+	key       string
+	githubAPI string
+	override  string
+	http      *http.Client
 
 	mu        sync.Mutex
+	sess      *copilotSession
 	endpoints map[string][]string
 	loaded    bool
 }
 
-// CopilotBase is the Copilot API root. Business and Enterprise seats may be
-// served from a different host; set base_url to override it.
+// CopilotBase is the shared Copilot API root, used when the account does not
+// name its own. Setting base_url to anything else pins every request to it.
 const CopilotBase = "https://api.githubcopilot.com"
 
-func newCopilot(name, base, key string) *copilot {
-	if strings.TrimSpace(base) == "" {
-		base = CopilotBase
+func newCopilot(name, base, host, key string) *copilot {
+	override := strings.TrimRight(strings.TrimSpace(base), "/")
+	if override == CopilotBase {
+		override = ""
 	}
 	return &copilot{
 		name:      name,
-		base:      strings.TrimRight(base, "/"),
-		key:       key,
+		key:       strings.TrimSpace(key),
+		githubAPI: GitHubAPIBase(host),
+		override:  override,
 		http:      &http.Client{Timeout: 30 * time.Second},
 		endpoints: map[string][]string{},
 	}
 }
 
 func (c *copilot) Name() string { return c.name }
+
+// session returns a usable token and API host, exchanging or refreshing the
+// Copilot token when needed. force discards the cached session.
+func (c *copilot) session(ctx context.Context, force bool) (*copilotSession, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !force && c.sess != nil && time.Now().Before(c.sess.refresh) {
+		return c.sess, nil
+	}
+	if c.key == "" {
+		return nil, errors.New(c.name + ": not signed in to GitHub Copilot: run `wombat login copilot`")
+	}
+	sess, code, err := exchangeCopilotToken(ctx, c.githubAPI, c.key)
+	if err != nil {
+		if code == 0 {
+			return nil, err
+		}
+		// Not a Copilot-app token: use it directly against the host GitHub
+		// assigns to the account.
+		base, ucode, uerr := copilotUserAPI(ctx, c.githubAPI, c.key)
+		if uerr != nil && ucode == http.StatusUnauthorized {
+			return nil, fmt.Errorf("%s: GitHub rejected the token (http 401): run `wombat login copilot`", c.name)
+		}
+		sess = &copilotSession{token: c.key, base: base, refresh: time.Now().Add(time.Hour)}
+	}
+	if sess.base == "" {
+		sess.base = CopilotBase
+	}
+	sess.base = strings.TrimRight(sess.base, "/")
+	if c.override != "" {
+		sess.base = c.override
+	}
+	c.sess = sess
+	return sess, nil
+}
+
+func isUnauthorized(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized
+}
 
 type copilotModel struct {
 	ID                 string   `json:"id"`
@@ -56,11 +108,23 @@ type copilotModel struct {
 }
 
 func (c *copilot) fetchModels(ctx context.Context) ([]copilotModel, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/models", nil)
+	all, err := c.fetchModelsOnce(ctx, false)
+	if isUnauthorized(err) {
+		all, err = c.fetchModelsOnce(ctx, true)
+	}
+	return all, err
+}
+
+func (c *copilot) fetchModelsOnce(ctx context.Context, force bool) ([]copilotModel, error) {
+	sess, err := c.session(ctx, force)
 	if err != nil {
 		return nil, err
 	}
-	c.headers(false)(req)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sess.base+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	c.headers(sess.token, false)(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -140,12 +204,10 @@ func classifyCopilotModel(model string) string {
 // X-Initiator marks whether the request was started by the user or by the
 // agent continuing its own turn (tool results), which Copilot bills
 // differently.
-func (c *copilot) headers(agentTurn bool) func(*http.Request) {
+func (c *copilot) headers(token string, agentTurn bool) func(*http.Request) {
 	return func(r *http.Request) {
 		r.Header.Del("x-api-key")
-		if c.key != "" {
-			r.Header.Set("Authorization", "Bearer "+c.key)
-		}
+		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("User-Agent", UserAgent)
 		r.Header.Set("Editor-Version", UserAgent)
 		r.Header.Set("Copilot-Integration-Id", "vscode-chat")
@@ -165,27 +227,42 @@ func copilotAgentTurn(msgs []Message) bool {
 	return msgs[len(msgs)-1].Role != "user"
 }
 
-func (c *copilot) member(protocol string, agentTurn bool) Provider {
-	hdrs := c.headers(agentTurn)
+func (c *copilot) member(sess *copilotSession, protocol string, agentTurn bool) Provider {
+	hdrs := c.headers(sess.token, agentTurn)
 	switch protocol {
 	case "messages":
-		p := newAnthropic(c.name, c.base, c.key)
+		p := newAnthropic(c.name, sess.base, sess.token)
 		p.prepare = hdrs
 		return p
 	case "responses":
-		p := newResponses(c.name, c.base, c.key)
+		p := newResponses(c.name, sess.base, sess.token)
 		p.prepare = hdrs
 		return p
 	default:
-		p := newOpenAI(c.name, c.base, c.key, 0)
+		p := newOpenAI(c.name, sess.base, sess.token, 0)
 		p.prepare = hdrs
 		return p
 	}
 }
 
 func (c *copilot) Chat(ctx context.Context, req Request, onDelta func(string)) (*Result, error) {
+	sess, err := c.session(ctx, false)
+	if err != nil {
+		return nil, err
+	}
 	protocol := c.protocolFor(ctx, req.Model)
-	return c.member(protocol, copilotAgentTurn(req.Messages)).Chat(ctx, req, onDelta)
+	agentTurn := copilotAgentTurn(req.Messages)
+	res, err := c.member(sess, protocol, agentTurn).Chat(ctx, req, onDelta)
+	if isUnauthorized(err) {
+		// The Copilot token expired or was revoked early: refresh once.
+		if sess, rerr := c.session(ctx, true); rerr == nil {
+			if req.OnReset != nil {
+				req.OnReset()
+			}
+			res, err = c.member(sess, protocol, agentTurn).Chat(ctx, req, onDelta)
+		}
+	}
+	return res, err
 }
 
 // ListModels returns the chat models Copilot offers in its model picker.

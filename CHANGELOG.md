@@ -29,12 +29,15 @@ All notable changes to Wombat are recorded here. The format follows
 
 ### Added
 
-- **GitHub Copilot provider.** A new `copilot` provider kind uses a Copilot
-  subscription through `api.githubcopilot.com`, authenticated with a GitHub
-  token from `$COPILOT_GITHUB_TOKEN`, `$GH_TOKEN`, `$GITHUB_TOKEN` or
-  `gh auth token`. Models route by the endpoints `/models` lists for them
-  (Anthropic messages, Responses API, or chat completions), and
-  `X-Initiator` marks tool-result turns as agent-initiated.
+- **GitHub Copilot provider.** Any Copilot subscriber can use their plan's
+  models. `wombat login copilot` (also offered by `wombat setup` and
+  `/provider`) runs GitHub's device sign-in; existing sign-ins are reused from
+  `$COPILOT_GITHUB_TOKEN`, Copilot editor plugins, `$GH_TOKEN`,
+  `$GITHUB_TOKEN` or `gh auth token`. Copilot-app tokens are exchanged for
+  short-lived Copilot tokens and refreshed, including after an early 401;
+  the API host comes from the account (Individual, Business, Enterprise),
+  and `--host` supports GHE.com tenants. Models route to the endpoint
+  `/models` lists for them, and tool-result turns send `X-Initiator: agent`.
 
 - **Mid-run steering.** Typing while a run is active now queues the message
   for the agent (`enter`) instead of being ignored; it joins between steps,

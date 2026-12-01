@@ -71,6 +71,8 @@ func Main() {
 		}
 	case "setup":
 		err = cmdSetup(args)
+	case "login":
+		err = cmdLogin(args)
 	case "models":
 		err = cmdModels(args)
 	case "sessions":
@@ -112,6 +114,7 @@ usage:
   wombat serve [--lan]       run the phone web client (token-protected)
   wombat run "<task>"        one-shot headless run (attach with @path)
   wombat setup               configure providers and models
+  wombat login copilot       sign in to GitHub Copilot (--host for GHE.com)
   wombat models [provider]   list available models
   wombat sessions            list sessions for this directory
   wombat doctor              check configuration and connectivity

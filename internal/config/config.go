@@ -15,6 +15,9 @@ type Provider struct {
 	APIKey  string   `json:"api_key,omitempty"`
 	Models  []string `json:"models,omitempty"`
 	NumCtx  int      `json:"num_ctx,omitempty"`
+	// Host is the GitHub host a copilot provider signs in to: github.com by
+	// default, or a GHE.com tenant such as acme.ghe.com.
+	Host string `json:"host,omitempty"`
 }
 
 const (
@@ -342,7 +345,7 @@ func (c *Config) APIKey(name string, p *Provider) string {
 		}
 		return os.Getenv("GOOGLE_API_KEY")
 	case "copilot":
-		return GitHubToken()
+		return GitHubToken(p.Host)
 	default:
 		return ""
 	}
