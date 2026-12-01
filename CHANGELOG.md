@@ -8,6 +8,33 @@ All notable changes to Wombat are recorded here. The format follows
 
 ### Changed
 
+- **Read-only workers by default.** Delegated tasks run read-only in the
+  live workspace: no git worktree, they see uncommitted changes, and they
+  start immediately. A task that must change files sets `write: true` and
+  gets the isolated, reviewed writer path. Plan scout steps are read-only.
+  Delegation is aimed at research, comparisons, audits and wide searches;
+  the lead makes edits itself unless they split across separate files.
+- **Writers work with uncommitted changes.** Writers used to refuse to start
+  once the workspace had tracked changes, which stopped delegation after the
+  first edit. They now branch from the current state, and your staged
+  changes are restored exactly after their patches merge.
+- **Prompt cache kept across the whole conversation.** The last two messages
+  carry cache breakpoints, and the task ledger moved out of the system
+  prompt into the per-step task state, so plan updates no longer invalidate
+  the cache.
+- **Smaller tool results.** Command output keeps its first and last parts up
+  to 400 lines / 30 KB with a note on how to see more; file reads stop at a
+  line boundary at 60 KB with the offset to continue from; grep and glob are
+  capped at 100 lines / 20 KB and 200 paths with an omission note;
+  orchestrator results are compact JSON without a repeated ledger.
+- **Faster search.** grep and glob use ripgrep when it is installed and
+  honour `.gitignore`; the built-in fallback scans in parallel.
+- **Faster startup and switching.** A cached model catalogue is used at once
+  and refreshed in the background; MCP servers connect in the background
+  and stay connected across model, provider and mode switches.
+- **Cheaper undo checkpoints.** Unchanged files are not snapshotted again,
+  and git maintenance runs every 25 snapshots instead of every time.
+
 - **Cache-stable system prompts.** The todo list no longer rides in the
   system prompt, which used to change every step and defeat provider prompt
   caching. Volatile state now travels as a trailing `[Task state]` message,
@@ -114,6 +141,10 @@ All notable changes to Wombat are recorded here. The format follows
   the screen.
 
 ### Fixed
+
+- Setting a reasoning level broke every request on current Claude models,
+  which reject a fixed thinking budget. They now get adaptive thinking with
+  an effort level; older models get a budget that the API accepts.
 
 - `wombat setup` now persists the provider, base URL, and API key to the global
   config as soon as they are entered. Ctrl+C during model probing no longer

@@ -201,29 +201,37 @@ See [`features.md`](features.md) for the full feature catalogue.
 
 ## Parallel agents
 
-Workers are full-access by default. They can read, write, edit, run commands,
-use the network, browse, generate images, and use the coding/research toolset.
-Orchestration tools and `question` stay with the lead.
+Workers are read-only by default. They read, search, run commands that do not
+change files, and use the network, all in the live workspace, so they see
+uncommitted changes and start immediately. A task that must change files sets
+`write: true`: that worker gets the full toolset in its own git worktree, and
+its changes are checked, reviewed and merged. Writers can start while the
+workspace has uncommitted changes; they branch from the current state and your
+staged changes are left as they were. Orchestration tools and `question` stay
+with the lead.
 
 - `delegate_many` runs independent workers in one wave. Tasks can declare `id` and `depends_on` to form a DAG; dependents wait for their upstream reports, which are added to their context.
 - `run_plan` executes the ledger as a dependency graph with continuous scheduling. Free slots start newly-ready work instead of waiting for a slow step; writers can review and merge while scouts are still running; long dependency chains are scheduled first; timed-out/transient steps retry once; and slots are shared between scouts and writers. `background=true` returns immediately, `cancel=true` stops the plan, and canceled or interrupted steps stay pending so a later `run_plan` resumes them.
 - `delegate_write` gives writers explicit file ownership; writes outside the declared files are refused.
 - `resume_worker` answers a worker that reported `needs_input` and continues the same session and worktree.
 - Selected custom agents (see below) are first-class workers: `update_plan` steps take an `agent` id, the planner runs them in parallel by dependency, and dependent steps receive the upstream report.
-- Workers run in git worktrees when possible; warm worktrees are reused between steps, changes are reviewed and merged, and checks run once before merge.
+- Write tasks run in git worktrees when possible; warm worktrees are reused between steps, changes are reviewed and merged, and checks run once before merge. Plan scout steps are read-only.
 - Token budgets are unlimited by default. `max_parallel_scouts` and
   `max_parallel_writers` limit concurrency.
 - `check_policy` controls where checks run (`auto`, `worktree`, `merge`, `both`) and `review_policy` controls writer review (`always`, `auto`, `never`).
 
-Use workers for independent files, categories, pages, or audits. Do not use
-them for a single shell command or for several agents reading the same data.
+Use read-only workers for research, comparisons, audits, and searches across
+several areas; each returns a short report instead of raw files. Use write
+workers only for independent changes to separate files. Do not use workers for
+a single shell command or for several agents reading the same data.
 
 ```text
 Use update_plan to make a scout step and two write steps with disjoint files,
 then call run_plan.
 ```
 
-Set `worker_full_access false` for read-only research workers.
+Set `worker_full_access false` to make every worker read-only, including tasks
+that ask for `write`.
 
 ## Custom agents
 
