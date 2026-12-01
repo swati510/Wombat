@@ -1,0 +1,23 @@
+{
+  "id": "go-big-repo-bugfix",
+  "name": "Fix a bug in a large repository",
+  "prompt": "Fix the failing Go test in this module. The module is the code at the repository root; testdata/ holds a large vendored copy of other sources that you do not need to change. Make the smallest correct change and run `go test ./...` to verify. Do not modify the test.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n",
+    "retry.go": "package fixture\n\nimport \"time\"\n\n// Backoff returns the wait before retry n (n starts at 1): base doubled each\n// retry, never more than max.\nfunc Backoff(n int, base, max time.Duration) time.Duration {\n\td := base\n\tfor i := 0; i < n; i++ {\n\t\td *= 2\n\t}\n\tif d > max {\n\t\treturn max\n\t}\n\treturn d\n}\n",
+    "retry_test.go": "package fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestBackoff(t *testing.T) {\n\tcases := map[int]time.Duration{1: time.Second, 2: 2 * time.Second, 3: 4 * time.Second, 10: 30 * time.Second}\n\tfor n, want := range cases {\n\t\tif got := Backoff(n, time.Second, 30*time.Second); got != want {\n\t\t\tt.Errorf(\"Backoff(%d) = %v, want %v\", n, got, want)\n\t\t}\n\t}\n}\n"
+  },
+  "setup": [
+    "mkdir -p testdata && cp -R \"$(go env GOROOT)/src/net\" testdata/net",
+    "git init -q && git add -A && git -c user.email=eval@example.com -c user.name=eval commit -qm init"
+  ],
+  "check": [
+    "go test ./..."
+  ],
+  "tags": [
+    "go",
+    "bugfix",
+    "large-repo"
+  ],
+  "timeout_seconds": 420
+}
