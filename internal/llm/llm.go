@@ -91,7 +91,9 @@ func New(name string, pc *config.Provider, apiKey string) (Provider, error) {
 	case "opencode":
 		p = newOpenCode(name, pc.BaseURL, apiKey)
 	case "copilot":
-		p = newCopilot(name, pc.BaseURL, pc.Host, apiKey)
+		c := newCopilot(name, pc.BaseURL, pc.Host, apiKey)
+		go c.warm()
+		p = c
 	default:
 		return nil, fmt.Errorf("provider %q: unknown kind %q", name, pc.Kind)
 	}

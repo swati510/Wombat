@@ -35,8 +35,10 @@ type copilot struct {
 	sess      *copilotSession
 	endpoints map[string][]string
 	loaded    bool
-	// modelsTried is when protocolFor last tried the /models listing.
-	modelsTried time.Time
+	// modelsTried is when the /models listing was last tried for routing;
+	// modelsInflight is closed when a load in progress finishes.
+	modelsTried    time.Time
+	modelsInflight chan struct{}
 }
 
 // CopilotBase is the shared Copilot API root, used when the account does not
@@ -75,18 +77,31 @@ func (c *copilot) session(ctx context.Context, force bool) (*copilotSession, err
 	if c.key == "" {
 		return nil, errors.New(c.name + ": not signed in to GitHub Copilot: run `wombat login copilot`")
 	}
+	// The exchange only works for Copilot-app tokens; anything else is used
+	// directly against the host GitHub assigns the account. Both lookups run
+	// at once so a direct token costs one round trip, not two.
+	type userAPI struct {
+		base string
+		code int
+		err  error
+	}
+	userCh := make(chan userAPI, 1)
+	uctx, cancelUser := context.WithCancel(ctx)
+	defer cancelUser()
+	go func() {
+		base, code, err := copilotUserAPI(uctx, c.githubAPI, c.key)
+		userCh <- userAPI{base, code, err}
+	}()
 	sess, code, err := exchangeCopilotToken(ctx, c.githubAPI, c.key)
 	if err != nil {
 		if code == 0 {
 			return nil, err
 		}
-		// Not a Copilot-app token: use it directly against the host GitHub
-		// assigns to the account.
-		base, ucode, uerr := copilotUserAPI(ctx, c.githubAPI, c.key)
-		if uerr != nil && ucode == http.StatusUnauthorized {
+		u := <-userCh
+		if u.err != nil && u.code == http.StatusUnauthorized {
 			return nil, fmt.Errorf("%s: GitHub rejected the token (http 401): run `wombat login copilot`", c.name)
 		}
-		sess = &copilotSession{token: c.key, base: base, refresh: time.Now().Add(time.Hour)}
+		sess = &copilotSession{token: c.key, base: u.base, refresh: time.Now().Add(time.Hour)}
 	}
 	if sess.base == "" {
 		sess.base = CopilotBase
@@ -155,22 +170,10 @@ func (c *copilot) fetchModelsOnce(ctx context.Context, force bool) ([]copilotMod
 }
 
 // protocolFor picks the adapter for a model from the endpoints the gateway
-// lists for it, preferring the model's native protocol.
-// When the listing fails, routing falls back to the model family and the
-// listing is not retried for copilotModelsRetry, so an outage costs one
-// lookup rather than one per request.
+// lists for it, preferring the model's native protocol, and falls back to the
+// model family when the listing is unavailable.
 func (c *copilot) protocolFor(ctx context.Context, model string) string {
-	c.mu.Lock()
-	fetch := !c.loaded && time.Since(c.modelsTried) >= copilotModelsRetry
-	if fetch {
-		c.modelsTried = time.Now()
-	}
-	c.mu.Unlock()
-	if fetch {
-		mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		_, _ = c.fetchModels(mctx)
-		cancel()
-	}
+	c.ensureModels(ctx)
 	c.mu.Lock()
 	eps, ok := c.endpoints[strings.ToLower(strings.TrimSpace(model))]
 	c.mu.Unlock()
@@ -178,6 +181,56 @@ func (c *copilot) protocolFor(ctx context.Context, model string) string {
 		return copilotProtocolFromEndpoints(eps)
 	}
 	return classifyCopilotModel(model)
+}
+
+// ensureModels loads the /models listing once. A caller arriving while
+// another load is in flight (such as warm) waits for it instead of starting
+// its own; after a failure the listing is not retried for copilotModelsRetry.
+func (c *copilot) ensureModels(ctx context.Context) {
+	c.mu.Lock()
+	if c.loaded {
+		c.mu.Unlock()
+		return
+	}
+	if ch := c.modelsInflight; ch != nil {
+		c.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		}
+		return
+	}
+	if time.Since(c.modelsTried) < copilotModelsRetry {
+		c.mu.Unlock()
+		return
+	}
+	c.modelsTried = time.Now()
+	ch := make(chan struct{})
+	c.modelsInflight = ch
+	c.mu.Unlock()
+
+	mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	_, _ = c.fetchModels(mctx)
+	cancel()
+
+	c.mu.Lock()
+	c.modelsInflight = nil
+	c.mu.Unlock()
+	close(ch)
+}
+
+// warm signs in and loads the model listing in the background, so the first
+// request does not pay for them. llm.New starts it.
+func (c *copilot) warm() {
+	if c.key == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := c.session(ctx, false); err != nil {
+		return
+	}
+	c.ensureModels(ctx)
 }
 
 func copilotProtocolFromEndpoints(eps []string) string {

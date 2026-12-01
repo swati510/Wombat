@@ -269,6 +269,25 @@ func TestCopilotFailedModelsLookupNotRepeated(t *testing.T) {
 	}
 }
 
+func TestCopilotWarmSharedWithFirstRequest(t *testing.T) {
+	f := newFakeCopilot(t)
+	p := f.provider("ghu_editor", "")
+	done := make(chan struct{})
+	go func() { p.warm(); close(done) }()
+	if _, err := p.Chat(context.Background(), Request{Model: "gpt-6-luna", Messages: userMsg()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.exchanges != 1 || f.models != 1 {
+		t.Errorf("exchanges=%d models=%d, want 1/1 (warm-up and first request share the work)", f.exchanges, f.models)
+	}
+	if got := f.paths[len(f.paths)-1]; got != "/responses" {
+		t.Errorf("route = %s, want /responses from the listing", got)
+	}
+}
+
 func TestCopilotListModelsFiltersPicker(t *testing.T) {
 	f := newFakeCopilot(t)
 	got, err := f.provider("gho_cli", "").ListModels(context.Background())
