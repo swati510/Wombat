@@ -29,8 +29,9 @@ func Main() {
 		}
 	}
 	if runsAgent(cmd) {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		modelinfo.Ensure(ctx)
+		// Never waits when a cached catalogue exists; see EnsureInBackground.
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		modelinfo.EnsureInBackground(ctx)
 		cancel()
 	}
 	var err error
