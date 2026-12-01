@@ -1032,38 +1032,43 @@ func TestSnapshotAfterRestoreIsNotDeduplicated(t *testing.T) {
 	}
 }
 
-func TestPrewarmStagesWithoutCheckpoint(t *testing.T) {
-	old := prewarmMinFiles
-	prewarmMinFiles = 5
-	defer func() { prewarmMinFiles = old }()
+func TestRewriteWithRestoredMtimeIsNotDeduplicated(t *testing.T) {
 	work := t.TempDir()
-	for i := 0; i < 10; i++ {
-		oldFile(t, filepath.Join(work, fmt.Sprintf("f%d.txt", i)), "x")
-	}
+	path := filepath.Join(work, "f.txt")
+	oldFile(t, path, "AAAA")
 	m, err := New(t.TempDir(), work)
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-m.Prewarm()
-	list, _ := m.List()
-	if len(list) != 0 {
-		t.Fatalf("prewarm recorded %d checkpoints", len(list))
-	}
-	if out, err := m.git("ls-files"); err != nil || len(strings.Fields(out)) != 10 {
-		t.Fatalf("prewarm staged %q err=%v", out, err)
-	}
-	// A snapshot after prewarm still restores correctly.
-	id, err := m.Snapshot("s", nil)
+	first, err := m.Snapshot("first", []string{"f.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(work, "f1.txt"), []byte("y"), 0o644); err != nil {
+	info, _ := os.Stat(path)
+	// Git's own index compares change times to the second, so stay out of
+	// the first snapshot's second; this test is about Wombat's skip check.
+	time.Sleep(1100 * time.Millisecond)
+	// Same size, old mtime put back, as touch -r, cp -p or rsync -t do.
+	if err := os.WriteFile(path, []byte("BBBB"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Restore(id); err != nil {
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := os.ReadFile(filepath.Join(work, "f1.txt")); string(data) != "x" {
-		t.Fatalf("got %q", data)
+	second, err := m.Snapshot("second", []string{"f.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == first {
+		t.Fatal("a rewrite that kept size and mtime was treated as unchanged")
+	}
+	if err := os.WriteFile(path, []byte("CCCC"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restore(second); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "BBBB" {
+		t.Fatalf("restore returned %q, want BBBB", data)
 	}
 }

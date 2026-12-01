@@ -45,8 +45,12 @@ type File struct {
 	Size   int64       `json:"size,omitempty"`
 	SHA256 string      `json:"sha256,omitempty"`
 
-	// modTime is only used to recognise an unchanged tree between snapshots.
+	// modTime and change are only used to recognise an unchanged tree
+	// between snapshots. change holds the inode and status-change time, which
+	// tools that restore a file's mtime (touch -r, cp -p, rsync -t) cannot set
+	// back; it is empty where the platform does not provide them.
 	modTime int64
+	change  string
 }
 
 // Manifest describes one checkpoint. The actual file contents live in a
@@ -454,7 +458,7 @@ func (m *Manager) scan(scope string) scanResult {
 		}
 		out.files = append(out.files, File{
 			Path: rel, Exists: true, Mode: info.Mode().Perm(), Size: info.Size(),
-			modTime: info.ModTime().UnixNano(),
+			modTime: info.ModTime().UnixNano(), change: changeStamp(info),
 		})
 		return nil
 	})
@@ -512,7 +516,7 @@ func (m *Manager) Snapshot(reason string, paths []string) (string, error) {
 	fp, newest := fingerprint(files)
 	scopeKey := strings.Join(scope, "\x00")
 	if prev := m.lastSnap; prev.id != "" && prev.full == (len(paths) == 0) &&
-		prev.scope == scopeKey && prev.fp == fp &&
+		prev.scope == scopeKey && fp != "" && prev.fp == fp &&
 		newest < prev.scannedAt.Add(-racyWindow).UnixNano() &&
 		m.hasManifest(prev.id) {
 		// Nothing changed since the previous snapshot of these paths, so
@@ -600,50 +604,19 @@ func (m *Manager) Snapshot(reason string, paths []string) (string, error) {
 	return id, nil
 }
 
-// prewarmMinFiles is the workspace size below which Prewarm does nothing:
-// small trees snapshot fast enough that a background pass is not worth it.
-var prewarmMinFiles = 200
-
-// Prewarm stages the whole workspace into the shadow store in the background,
-// so the first full snapshot (taken before a mutating shell command) finds the
-// objects already written and only pays for the changes since. It records no
-// checkpoint. It holds the manager lock while it runs, so any snapshot taken
-// meanwhile waits for it rather than racing it. The returned channel closes
-// when the pass is finished.
-func (m *Manager) Prewarm() <-chan struct{} {
-	done := make(chan struct{})
-	if m == nil || m.disabled || m.skipSnapshots {
-		close(done)
-		return done
-	}
-	go func() {
-		defer close(done)
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.skipSnapshots || m.lastSnap.id != "" {
-			return
-		}
-		if err := m.ensure(); err != nil {
-			return
-		}
-		res := m.scan("")
-		// An over-limit workspace is left for Snapshot to switch off, so the
-		// state DisabledReason reads is only ever written under the caller.
-		if res.overLimit || len(res.files) < prewarmMinFiles {
-			return
-		}
-		_, _ = m.git("add", "-A", "--ignore-errors", "--", ".")
-	}()
-	return done
-}
-
-// fingerprint summarises the scanned files by path, size, mode and mtime, and
-// returns the newest mtime seen.
+// fingerprint summarises the scanned files by path, size, mode, mtime, inode
+// and status-change time, and returns the newest mtime seen. It returns an
+// empty fingerprint, which never matches, when any file lacks the inode and
+// change time: without them a rewrite that keeps size and mtime would go
+// unnoticed.
 func fingerprint(files []File) (string, int64) {
 	h := sha1.New()
 	var newest int64
 	for _, f := range files {
-		fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d\n", f.Path, f.Size, f.Mode, f.modTime)
+		if f.Exists && f.change == "" {
+			return "", 0
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d\x00%s\n", f.Path, f.Size, f.Mode, f.modTime, f.change)
 		if f.modTime > newest {
 			newest = f.modTime
 		}
