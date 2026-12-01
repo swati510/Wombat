@@ -600,8 +600,9 @@ func (a *Agent) request(system string, tools []llm.Tool) llm.Request {
 }
 
 // requestMessagesWithState appends the per-step state note after the
-// history. Anthropic merges consecutive user turns and OpenAI accepts a
-// user message after tool results, so every provider takes this shape.
+// history. It is marked as a state note so a provider can place it where it
+// costs the least cache (the Responses API attaches it to the latest tool
+// result).
 func (a *Agent) requestMessagesWithState() []llm.Message {
 	msgs := a.requestMessages()
 	var notes []string
@@ -616,7 +617,7 @@ func (a *Agent) requestMessagesWithState() []llm.Message {
 		}
 	}
 	if len(notes) > 0 {
-		msgs = append(msgs, llm.Message{Role: "user", Content: "[Task state]\n" + strings.Join(notes, "\n\n")})
+		msgs = append(msgs, llm.Message{Role: "user", Content: "[Task state]\n" + strings.Join(notes, "\n\n"), StateNote: true})
 	}
 	return msgs
 }

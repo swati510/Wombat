@@ -36,6 +36,16 @@ func (r *responses) mapInput(msgs []Message) ([]map[string]any, error) {
 	for _, m := range msgs {
 		switch m.Role {
 		case "user":
+			// Reasoning models drop their earlier reasoning once a user
+			// message follows it, so a note sent as its own user message
+			// changes how every earlier step is read and the next request
+			// misses the cache from there on. Attached to the latest tool
+			// result instead, only that one item differs next time.
+			if m.StateNote && len(out) > 0 && out[len(out)-1]["type"] == "function_call_output" {
+				last := out[len(out)-1]
+				last["output"] = fmt.Sprint(last["output"]) + "\n\n" + m.Content
+				continue
+			}
 			content, err := responsesUserContent(m)
 			if err != nil {
 				return nil, err
