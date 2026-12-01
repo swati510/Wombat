@@ -52,13 +52,74 @@ func TestReasoningEffort(t *testing.T) {
 }
 
 func TestThinkingBudget(t *testing.T) {
-	if b, ok := thinkingBudget("off", 4096); !ok || b != 0 {
-		t.Errorf("off = %d ok=%v", b, ok)
+	for _, level := range []string{"", "off", "none"} {
+		if _, _, ok := thinkingBudget(level, 4096); ok {
+			t.Errorf("%q must not send a thinking block", level)
+		}
 	}
-	if b, ok := thinkingBudget("low", 4096); !ok || b != 2048 {
-		t.Errorf("low = %d ok=%v", b, ok)
+	for _, level := range []string{"low", "medium", "high"} {
+		budget, total, ok := thinkingBudget(level, 8192)
+		if !ok || budget < 1024 || budget >= total || total-budget != 8192 {
+			t.Errorf("%s: budget=%d max_tokens=%d ok=%v; need 1024 <= budget < max_tokens with the answer room kept", level, budget, total, ok)
+		}
 	}
-	if _, ok := thinkingBudget("", 4096); ok {
-		t.Error("an empty level should not set a budget")
+	low, _, _ := thinkingBudget("low", 8192)
+	high, _, _ := thinkingBudget("high", 8192)
+	if low >= high {
+		t.Error("higher levels must think more")
+	}
+}
+
+func TestAdaptiveThinkingModel(t *testing.T) {
+	cases := map[string]bool{
+		"claude-sonnet-5-5":          true,
+		"claude-sonnet-5.5":          true,
+		"claude-opus-5-5":            true,
+		"claude-haiku-5-5":           true,
+		"claude-opus-4-6":            true,
+		"claude-sonnet-4.6":          true,
+		"claude-opus-5":              true,
+		"claude-fable-5-2":           true,
+		"claude-haiku-4-5":           false,
+		"claude-haiku-4.5":           false,
+		"claude-sonnet-4-5-20250929": false,
+		"claude-3-5-sonnet-20241022": false,
+		"claude-opus-4":              false,
+		"minimax-m3":                 false,
+	}
+	for model, want := range cases {
+		if got := adaptiveThinkingModel(model); got != want {
+			t.Errorf("%s: adaptive = %v, want %v", model, got, want)
+		}
+	}
+}
+
+func TestApplyThinking(t *testing.T) {
+	body := map[string]any{"max_tokens": 8192}
+	applyThinking(body, "test", "claude-sonnet-5.5", "low", 8192)
+	if body["thinking"].(map[string]any)["type"] != "adaptive" || body["output_config"].(map[string]any)["effort"] != "low" {
+		t.Fatalf("current model: %v", body)
+	}
+	if _, ok := body["thinking"].(map[string]any)["budget_tokens"]; ok {
+		t.Fatal("current models reject budget_tokens")
+	}
+
+	body = map[string]any{"max_tokens": 8192}
+	applyThinking(body, "test", "claude-opus-5-5", "off", 8192)
+	if _, ok := body["thinking"]; ok || body["output_config"].(map[string]any)["effort"] != "low" {
+		t.Fatalf("off on a current model must lower effort, not send thinking: %v", body)
+	}
+
+	body = map[string]any{"max_tokens": 8192}
+	applyThinking(body, "test", "claude-haiku-4-5", "medium", 8192)
+	th := body["thinking"].(map[string]any)
+	if th["type"] != "enabled" || th["budget_tokens"].(int) >= body["max_tokens"].(int) {
+		t.Fatalf("older model needs a budget below max_tokens: %v", body)
+	}
+
+	body = map[string]any{}
+	applyThinking(body, "test", "claude-sonnet-5.5", "", 8192)
+	if len(body) != 0 {
+		t.Fatalf("no level must send nothing: %v", body)
 	}
 }

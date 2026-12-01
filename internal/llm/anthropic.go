@@ -213,11 +213,7 @@ func (a *anthropic) Chat(ctx context.Context, req Request, onDelta func(string))
 		"messages":   msgs,
 		"stream":     true,
 	}
-	if budget, ok := thinkingBudget(req.Reasoning, maxTokens); ok {
-		if allowed, known := catalogueReasoning(a.name, req.Model); !known || allowed {
-			body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-		}
-	}
+	applyThinking(body, a.name, req.Model, req.Reasoning, maxTokens)
 	if req.System != "" {
 		body["system"] = []map[string]any{{
 			"type":          "text",
