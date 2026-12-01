@@ -222,18 +222,16 @@ func (o *Orchestrator) releaseWorktree(wt *worktree.Worktree, keep bool) {
 	o.worktrees.Release(wt)
 }
 
-// ensureWriterBase pins a clean HEAD before a parallel full-access batch so
-// every worker starts from the same commit even if another worker merges
-// before the next worktree is created.
+// ensureWriterBase pins the workspace's current state before a parallel
+// write batch so every writer starts from the same commit even if another
+// writer merges before the next worktree is created. Uncommitted changes are
+// included (see worktree.WorkingBase).
 func (o *Orchestrator) ensureWriterBase() {
 	if o.worktrees == nil || o.currentWriterBase() != "" {
 		return
 	}
-	if clean, err := o.worktrees.Clean(); err != nil || !clean {
-		return
-	}
-	if head, err := o.worktrees.Head(); err == nil {
-		o.setWriterBase(head)
+	if base, err := o.worktrees.WorkingBase(); err == nil {
+		o.setWriterBase(base)
 	}
 }
 
@@ -503,7 +501,7 @@ func (o *Orchestrator) systemPrompt() string {
 	}
 	b.WriteString("Give each worker a complete objective, the context it cannot see from this conversation, and a concrete deliverable. ")
 	if o.cfg.FullWorkers {
-		b.WriteString("Workers are full-access and cannot delegate. They have every non-orchestration tool, including read/write/edit, bash, network, browser, and image generation, and run in isolated worktrees. Changes are reviewed and merged; no-change research still completes. ")
+		b.WriteString("Workers are read-only in the live workspace and cannot delegate. Set write on a task that must change files: it gets every tool in an isolated worktree, and its changes are reviewed and merged. ")
 	} else {
 		b.WriteString("Workers are read-only and cannot delegate. They have read, glob, grep, batch, websearch, webfetch, and bash for non-mutating " +
 			"commands (ls, which, grep, curl to stdout). They cannot create or modify files: do downloads and file writes yourself, or use delegate_write. ")

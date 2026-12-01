@@ -216,8 +216,24 @@ func (o *Orchestrator) prepareDelegations(args []delegateArgs, allowFleetDeps bo
 	return batch, nil
 }
 
+// writeAccess reports whether a delegated task gets a worker that may change
+// files: only when the task asks for it and full-access workers are allowed.
+// Everything else runs read-only in the live workspace.
+func (o *Orchestrator) writeAccess(a delegateArgs) bool {
+	return a.Write && o.cfg.FullWorkers
+}
+
+func (o *Orchestrator) anyWrites(batch *delegationBatch) bool {
+	for _, d := range batch.items {
+		if o.writeAccess(d.args) {
+			return true
+		}
+	}
+	return false
+}
+
 func (o *Orchestrator) runDelegations(ctx context.Context, batch *delegationBatch) *delegationResult {
-	if o.cfg.FullWorkers && o.worktrees != nil {
+	if o.worktrees != nil && o.anyWrites(batch) {
 		o.ensureWriterBase()
 	}
 	parallel := o.cfg.MaxParallelScouts
@@ -252,7 +268,7 @@ func (o *Orchestrator) runDelegations(ctx context.Context, batch *delegationBatc
 // the same fleet. A dependent only starts after its upstream tasks complete,
 // and receives their reports in its context.
 func (o *Orchestrator) runDelegationDAG(ctx context.Context, batch *delegationBatch, deps map[string][]string) *delegationResult {
-	if o.cfg.FullWorkers && o.worktrees != nil {
+	if o.worktrees != nil && o.anyWrites(batch) {
 		o.ensureWriterBase()
 	}
 	n := len(batch.items)
@@ -413,10 +429,11 @@ func (o *Orchestrator) runOneDelegation(ctx context.Context, d delegation, goal 
 			err:           err,
 		}
 	}
-	if o.cfg.FullWorkers && o.worktrees != nil {
+	write := o.writeAccess(d.args)
+	if write && o.worktrees != nil {
 		report, usage, workerSession, merged, err = o.runFullWorker(ctx, d.args, d.step, goal, facts, d.maxSteps, d.tokenBudget)
 	} else {
-		report, usage, workerSession, err = o.runWorker(ctx, d.args, d.step, goal, facts, d.maxSteps, d.tokenBudget, o.cfg.FullWorkers)
+		report, usage, workerSession, err = o.runWorker(ctx, d.args, d.step, goal, facts, d.maxSteps, d.tokenBudget, write)
 	}
 	if report == nil {
 		report = &WorkerReport{Status: "failed", Summary: "worker returned no report"}

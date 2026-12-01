@@ -721,10 +721,9 @@ func (s *planScheduler) writerConflict(step *Step) bool {
 
 func (s *planScheduler) executeWithRetry(run planTaskRun) planTaskOutcome {
 	out := s.executePlanTask(s.ctx, run, s.goal, s.facts, s.cfg)
-	// A full-access scout without a worktree edits the lead workspace. Never
-	// replay it after a timeout: a retry could apply the same side effects
-	// twice. Writers and worktree-backed workers are isolated and safe.
-	canRetry := run.kind == StepWrite || !s.cfg.FullWorkers || s.o.worktrees != nil
+	// Scouts are read-only and writers are isolated in worktrees, so both
+	// are safe to replay after a transient failure.
+	canRetry := true
 	if run.kind == teamKind {
 		// A custom agent may have changed the workspace; only replay a
 		// read-only specialist after a transient failure.
@@ -851,11 +850,9 @@ func (s *planScheduler) executePlanTask(ctx context.Context, run planTaskRun, go
 	var usage ReportUsage
 	var merged bool
 	var err error
-	if cfg.FullWorkers && s.o.worktrees != nil {
-		report, usage, _, merged, err = s.o.runFullWorker(ctx, args, step, goal, facts, cfg.WorkerMaxSteps, run.scoutTokens)
-	} else {
-		report, usage, _, err = s.o.runWorker(ctx, args, step, goal, facts, cfg.WorkerMaxSteps, run.scoutTokens, cfg.FullWorkers)
-	}
+	// Scout steps research and report; they run read-only in the live
+	// workspace. Changes belong to write steps, which use writers.
+	report, usage, _, err = s.o.runWorker(ctx, args, step, goal, facts, cfg.WorkerMaxSteps, run.scoutTokens, false)
 	out.Usage = usage
 	out.Report = report
 	out.merged = merged

@@ -20,6 +20,10 @@ type Manager struct {
 	mu      sync.Mutex
 	idle    []*Worktree
 	maxIdle int
+	// userIndex is the tree of the user's staged changes, recorded when
+	// writers start from a workspace with uncommitted work, so the staging
+	// area can be put back exactly after writer patches are merged.
+	userIndex string
 }
 
 type Worktree struct {
@@ -153,12 +157,30 @@ func (m *Manager) resolveBase(base string) (string, error) {
 	if base != "" {
 		return base, nil
 	}
-	status, err := gitOutput(m.Repo, "status", "--porcelain", "--untracked-files=no")
-	if err != nil {
-		return "", err
+	return m.WorkingBase()
+}
+
+// WorkingBase returns a commit holding the main workspace's tracked files as
+// they are now. On a clean workspace that is HEAD. With uncommitted changes it
+// is a dangling commit of those changes made by `git stash create`, which
+// touches neither the files, the index, the branch nor the stash list. Writers
+// branch from it, so they see the user's work in progress, and their patches
+// apply cleanly back onto it. Untracked files are not included.
+func (m *Manager) WorkingBase() (string, error) {
+	if m == nil {
+		return "", errors.New("worktree manager is nil")
 	}
-	if strings.TrimSpace(status) != "" {
-		return "", errors.New("main workspace has tracked changes; commit or stash them before starting writers")
+	snap, err := gitOutput(m.Repo, "stash", "create", "wombat: uncommitted changes for writers")
+	if err != nil {
+		return "", fmt.Errorf("snapshot uncommitted changes: %w", err)
+	}
+	if snap = strings.TrimSpace(snap); snap != "" {
+		if tree, err := gitOutput(m.Repo, "write-tree"); err == nil {
+			m.mu.Lock()
+			m.userIndex = strings.TrimSpace(tree)
+			m.mu.Unlock()
+		}
+		return snap, nil
 	}
 	head, err := gitOutput(m.Repo, "rev-parse", "HEAD")
 	if err != nil {
@@ -167,8 +189,8 @@ func (m *Manager) resolveBase(base string) (string, error) {
 	return strings.TrimSpace(head), nil
 }
 
-// CreateAt creates a worktree from base. An empty base means HEAD and
-// requires a clean main workspace. A non-empty base is a temporary commit
+// CreateAt creates a worktree from base. An empty base means the workspace as
+// it is now (see WorkingBase). A non-empty base is a temporary commit
 // containing earlier writer merges, so later waves can build on them without
 // moving the user's branch.
 func (m *Manager) CreateAt(id, base string) (*Worktree, error) {
@@ -358,6 +380,10 @@ func (m *Manager) ApplyPatch3Way(patch string) error {
 		}
 		snaps = append(snaps, snap)
 	}
+	// Line the index up with the files on disk for these paths, so changes
+	// the user made but did not stage do not block the merge. Unstage puts
+	// the user's staging area back afterwards.
+	_ = runGitInput(m.Repo, "", append([]string{"add", "-A", "--"}, paths...)...)
 	if err := runGitInput(m.Repo, patch, "apply", "--3way", "--binary", "-"); err != nil {
 		_ = runGitInput(m.Repo, "", append([]string{"reset", "-q", "--"}, paths...)...)
 		for _, snap := range snaps {
@@ -385,9 +411,20 @@ func (m *Manager) StagePatchPaths(patch string) error {
 // Unstage returns the index to HEAD while keeping the merged files in the
 // worktree. Writer merges are staged while a batch runs so later three-way
 // merges have an index that matches the worktree.
+// Unstage clears what merging writer patches staged, leaving their changes
+// in the files. When writers started from uncommitted work, the user's own
+// staged changes are restored exactly instead of being cleared too.
 func (m *Manager) Unstage() error {
 	if m == nil {
 		return nil
+	}
+	m.mu.Lock()
+	tree := m.userIndex
+	m.mu.Unlock()
+	if tree != "" {
+		if err := runGitInput(m.Repo, "", "read-tree", tree); err == nil {
+			return nil
+		}
 	}
 	return runGitInput(m.Repo, "", "reset", "-q")
 }

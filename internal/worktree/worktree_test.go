@@ -65,7 +65,7 @@ func TestCreateCommitAndApply(t *testing.T) {
 	}
 }
 
-func TestCreateRejectsDirtyRepo(t *testing.T) {
+func TestCreateStartsFromUncommittedWork(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -85,8 +85,76 @@ func TestCreateRejectsDirtyRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Create("writer"); err == nil || !strings.Contains(err.Error(), "tracked changes") {
-		t.Fatalf("expected dirty-repo error, got %v", err)
+	w, err := m.Create("writer")
+	if err != nil {
+		t.Fatalf("a workspace with uncommitted changes must still start writers: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(w.Path, "a.txt"))
+	if err != nil || string(got) != "dirty" {
+		t.Fatalf("writer must start from the uncommitted state, got %q (%v)", got, err)
+	}
+	// The user's files, branch and stash list are untouched.
+	if got, _ := os.ReadFile(filepath.Join(repo, "a.txt")); string(got) != "dirty" {
+		t.Fatalf("workspace file changed: %q", got)
+	}
+	if out := gitOut(t, repo, "stash", "list"); strings.TrimSpace(out) != "" {
+		t.Fatalf("stash list must stay empty, got %q", out)
+	}
+	if out := gitOut(t, repo, "rev-list", "--count", "HEAD"); strings.TrimSpace(out) != "1" {
+		t.Fatalf("branch moved: %s commits", out)
+	}
+}
+
+func TestWriterMergeKeepsUserStagingWithUncommittedWork(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	git(t, repo, "init", "-b", "main")
+	git(t, repo, "config", "user.name", "Test")
+	git(t, repo, "config", "user.email", "test@example.com")
+	for name, body := range map[string]string{"staged.txt": "s1\n", "edited.txt": "e1\n", "shared.txt": "one\ntwo\nthree\n"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-m", "initial")
+	// The user has one staged change and two unstaged ones, one of them in a
+	// file the writer will also change.
+	os.WriteFile(filepath.Join(repo, "staged.txt"), []byte("s2\n"), 0o644)
+	git(t, repo, "add", "staged.txt")
+	os.WriteFile(filepath.Join(repo, "edited.txt"), []byte("e2\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "shared.txt"), []byte("ONE\ntwo\nthree\n"), 0o644)
+
+	m, err := New(repo, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := m.Create("writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, "shared.txt"), []byte("ONE\ntwo\nTHREE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, w.Path, "add", ".")
+	git(t, w.Path, "commit", "-m", "writer")
+	patch := gitOut(t, w.Path, "diff", "--binary", w.Base, "HEAD")
+	if err := m.ApplyPatch3Way(patch); err != nil {
+		t.Fatalf("merge onto uncommitted work: %v", err)
+	}
+	if err := m.Unstage(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "shared.txt")); string(got) != "ONE\ntwo\nTHREE\n" {
+		t.Fatalf("shared.txt must hold both the user's and the writer's change, got %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(repo, "edited.txt")); string(got) != "e2\n" {
+		t.Fatalf("user's unstaged edit lost: %q", got)
+	}
+	if staged := strings.TrimSpace(gitOut(t, repo, "diff", "--cached", "--name-only")); staged != "staged.txt" {
+		t.Fatalf("staging area must be exactly the user's, got %q", staged)
 	}
 }
 
@@ -281,4 +349,15 @@ func TestPoolReusesWorktreeAndPreservesIgnoredFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(second.Path, "scratch.txt")); err == nil {
 		t.Fatal("untracked file survived reset")
 	}
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
 }
