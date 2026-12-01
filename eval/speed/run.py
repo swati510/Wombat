@@ -46,7 +46,7 @@ def load_tasks(tasks_dir, only):
 
 def sh(cmd, cwd, timeout, env=None):
     p = subprocess.run(["sh", "-c", cmd], cwd=cwd, capture_output=True,
-                       text=True, timeout=timeout, env=env)
+                       text=True, errors="replace", timeout=timeout, env=env)
     return p.returncode, p.stdout + p.stderr
 
 
@@ -126,7 +126,7 @@ def run_once(task, args, run_no):
         timeout = task.get("timeout_seconds", 420)
         t0 = time.monotonic()
         try:
-            p = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
             agent_ok = p.returncode == 0
             transcript = p.stdout + p.stderr
         except subprocess.TimeoutExpired:

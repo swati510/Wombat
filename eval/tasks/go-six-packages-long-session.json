@@ -1,0 +1,32 @@
+{
+  "id": "go-six-packages-long-session",
+  "name": "Fix six packages in one long session",
+  "prompt": "Tests fail in six separate packages. Fix the source in each package with the smallest correct change, then run `go test ./...` to verify everything passes. Do not modify the tests.",
+  "files": {
+    "go.mod": "module fixture\n\ngo 1.26\n",
+    "mathx/mathx.go": "package mathx\n\n// Mean returns the average of xs, or 0 for no values.\nfunc Mean(xs []float64) float64 {\n\tvar s float64\n\tfor _, x := range xs {\n\t\ts += x\n\t}\n\treturn s / float64(len(xs))\n}\n",
+    "mathx/mathx_test.go": "package mathx\n\nimport \"testing\"\n\nfunc TestMean(t *testing.T) {\n\tif Mean(nil) != 0 || Mean([]float64{1, 2, 3}) != 2 {\n\t\tt.Fatal(Mean(nil))\n\t}\n}\n",
+    "textx/textx.go": "package textx\n\nimport \"strings\"\n\n// Title upper-cases the first letter of every word.\nfunc Title(s string) string {\n\twords := strings.Fields(s)\n\tfor i, w := range words {\n\t\twords[i] = strings.ToUpper(w[:1]) + w[1:]\n\t}\n\treturn strings.Join(words, \"\")\n}\n",
+    "textx/textx_test.go": "package textx\n\nimport \"testing\"\n\nfunc TestTitle(t *testing.T) {\n\tif got := Title(\"hello big world\"); got != \"Hello Big World\" {\n\t\tt.Fatal(got)\n\t}\n}\n",
+    "listx/listx.go": "package listx\n\n// Last returns the last element and true, or zero and false when empty.\nfunc Last(xs []int) (int, bool) {\n\treturn xs[len(xs)-1], true\n}\n",
+    "listx/listx_test.go": "package listx\n\nimport \"testing\"\n\nfunc TestLast(t *testing.T) {\n\tif v, ok := Last([]int{4, 5}); v != 5 || !ok {\n\t\tt.Fatal(v, ok)\n\t}\n\tif _, ok := Last(nil); ok {\n\t\tt.Fatal(\"empty\")\n\t}\n}\n",
+    "strx/strx.go": "package strx\n\n// Reverse reverses s by characters.\nfunc Reverse(s string) string {\n\tb := []byte(s)\n\tfor i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 {\n\t\tb[i], b[j] = b[j], b[i]\n\t}\n\treturn string(b)\n}\n",
+    "strx/strx_test.go": "package strx\n\nimport \"testing\"\n\nfunc TestReverse(t *testing.T) {\n\tif got := Reverse(\"h\u00e9llo\"); got != \"oll\u00e9h\" {\n\t\tt.Fatal(got)\n\t}\n}\n",
+    "mapx/mapx.go": "package mapx\n\n// Keys returns the keys of m in ascending order.\nfunc Keys(m map[string]int) []string {\n\tout := make([]string, 0, len(m))\n\tfor k := range m {\n\t\tout = append(out, k)\n\t}\n\treturn out\n}\n",
+    "mapx/mapx_test.go": "package mapx\n\nimport (\n\t\"reflect\"\n\t\"testing\"\n)\n\nfunc TestKeys(t *testing.T) {\n\tm := map[string]int{\"c\": 1, \"a\": 2, \"b\": 3, \"e\": 4, \"d\": 5}\n\tfor i := 0; i < 20; i++ {\n\t\tif got := Keys(m); !reflect.DeepEqual(got, []string{\"a\", \"b\", \"c\", \"d\", \"e\"}) {\n\t\t\tt.Fatal(got)\n\t\t}\n\t}\n}\n",
+    "durx/durx.go": "package durx\n\nimport \"time\"\n\n// Parse reads a Go duration, returning def when s is empty or invalid.\nfunc Parse(s string, def time.Duration) time.Duration {\n\td, err := time.ParseDuration(s)\n\tif err != nil {\n\t\treturn 0\n\t}\n\treturn d\n}\n",
+    "durx/durx_test.go": "package durx\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestParse(t *testing.T) {\n\tif Parse(\"2s\", time.Minute) != 2*time.Second || Parse(\"\", time.Minute) != time.Minute || Parse(\"x\", time.Minute) != time.Minute {\n\t\tt.Fatal(Parse(\"\", time.Minute))\n\t}\n}\n"
+  },
+  "setup": [
+    "git init -q && git add -A && git -c user.email=eval@example.com -c user.name=eval commit -qm init"
+  ],
+  "check": [
+    "go test ./..."
+  ],
+  "tags": [
+    "go",
+    "multi-package",
+    "long-session"
+  ],
+  "timeout_seconds": 600
+}
