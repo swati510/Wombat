@@ -151,8 +151,8 @@ func (t *delegateTool) Name() string  { return "delegate" }
 func (t *delegateTool) Class() string { return "delegate" }
 func (t *delegateTool) Description() string {
 	return "Delegate one self-contained task to a fresh worker with its own context. " +
-		"Use when exploration would flood your context. For two or more independent angles, use delegate_many - that is " +
-		"the default for multi-step work. Do the work directly when it is small. " +
+		"Use when exploration would flood your context. For two or more independent angles, use delegate_many. " +
+		"Do the work directly when it is small. " +
 		"Workers are read-only unless write is true: they read, search, run non-mutating commands and use the network in the live workspace, so they see uncommitted changes. With write, the worker gets every non-orchestration tool in an isolated git worktree and its changes are checked, reviewed and merged. Workers cannot delegate further. " +
 		"Set agent to a selected custom agent id to run the task with that specialist instead. Returns a structured JSON report with evidence and usage."
 }
@@ -193,9 +193,9 @@ func (t *delegateManyTool) Name() string  { return "delegate_many" }
 func (t *delegateManyTool) Class() string { return "delegate" }
 func (t *delegateManyTool) Description() string {
 	return "Run two to six workers at once, each with its own context and session. " +
-		"USE THIS BY DEFAULT: for any task with more than two steps, for research, for comparison, or for anything that " +
-		"spans several parts of the codebase, dispatch a fleet with one call instead of exploring one thread at " +
-		"a time. Give each worker a distinct angle and a self-contained brief. Add id and depends_on to build a DAG: " +
+		"Use this for research, comparisons, audits, and anything that spans several parts of the codebase: " +
+		"dispatch a fleet with one call instead of exploring one thread at a time. Make small edits yourself. " +
+		"Give each worker a distinct angle and a self-contained brief. Add id and depends_on to build a DAG: " +
 		"a dependent worker starts after its upstream tasks and receives their reports in its context. " +
 		"Workers are read-only in the live workspace unless a task sets write, which gives it an isolated worktree whose changes are checked, reviewed and merged. Returns one structured JSON report per worker plus total usage; reconcile conflicting reports yourself."
 }

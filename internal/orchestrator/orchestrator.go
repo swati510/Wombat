@@ -487,9 +487,9 @@ func (o *Orchestrator) systemPrompt() string {
 	}
 	b.WriteString("### Delegation\n")
 	if o.cfg.ParallelAgents {
-		b.WriteString("Parallel work is the default. For anything past two steps, dispatch delegate_many: ")
-		b.WriteString("two to five independent workers at the same time, each on a different angle. ")
-		b.WriteString("It is faster and uses fewer tokens than one thread at a time. ")
+		b.WriteString("Parallel work is the default for research, comparisons, audits, and searches across several areas: dispatch delegate_many with ")
+		b.WriteString("two to five read-only workers at the same time, each on a different angle. ")
+		b.WriteString("It is faster and uses fewer tokens than reading everything yourself, because each worker returns a short report. Make edits yourself unless they split into independent tasks on separate files. ")
 	}
 	b.WriteString("Use workers for two or more independent files, categories, pages, or audits; they can fetch docs and skills with web tools. Give each an exact output path. ")
 	b.WriteString("Use delegate for a single investigation. ")
